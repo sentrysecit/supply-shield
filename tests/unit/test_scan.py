@@ -3,7 +3,11 @@
 import httpx
 import respx
 
-from supply_shield.analyzers.vulnerabilities import OsvError, VulnerabilityAnalyzer
+from supply_shield.analyzers.vulnerabilities import (
+    MalwareAnalyzer,
+    OsvError,
+    VulnerabilityAnalyzer,
+)
 from supply_shield.analyzers.vulnerabilities.client import OsvClient
 from supply_shield.config import Settings
 from supply_shield.core import (
@@ -139,7 +143,9 @@ async def test_osv_down_warns_for_vulnerabilities_and_blocks_when_malware_also_f
         osv_backoff_factor=0.001,
     )
     async with httpx.AsyncClient() as http:
-        vulnerability = VulnerabilityAnalyzer(OsvClient(http, settings))
+        client = OsvClient(http, settings)
+        vulnerability = VulnerabilityAnalyzer(client)
+        malware = MalwareAnalyzer(client)
         warned = await scan_lockfile_entries(
             _entry(),
             context=_CONTEXT,
@@ -150,7 +156,7 @@ async def test_osv_down_warns_for_vulnerabilities_and_blocks_when_malware_also_f
             _entry(),
             context=_CONTEXT,
             policy=Policy(),
-            analyzers=(vulnerability, _ClosedFailure("known_malware")),
+            analyzers=(vulnerability, malware),
         )
 
     warning = warned.results[0].decision
