@@ -132,11 +132,11 @@ decision = evaluate(findings, context, policy)  # PolicyDecision
 decision = evaluate(findings, context, policy, now=t)  # determinista
 ```
 
-- `evaluate` no hace E/S ni guarda estado. La única entrada implícita es el reloj; pasa `now` (con zona horaria) en pruebas. No aplica `on_failure`: eso lo hace `apply_failures` cuando quien corrió los detectores le dice qué reglas fallaron. El escaneo de lockfiles ya lo llama.
+- `evaluate` no hace E/S ni guarda estado. La única entrada implícita es el reloj; pasa `now` (con zona horaria) en pruebas. No aplica `on_failure`: eso lo hace `apply_failures`, y el evaluador de paquetes (`PackageEvaluator`) lo llama cuando un detector no termina.
 - `assess` devuelve el detalle por hallazgo (`FindingOutcome`: regla efectiva, modo, excepción aplicada o vencida), útil para métricas por regla y modo (D3-7) y para la auditoría.
-- La aplicación carga la política al arrancar en `app.state.policy_holder` (`PolicyHolder`). La política efectiva, con las excepciones de la API, es `app.state.policy_holder.current`; `revision` sube con cada cambio y debe formar parte de la clave de las decisiones cacheadas (D3-6).
+- La aplicación carga la política al arrancar en `app.state.policy_holder` (`PolicyHolder`). La política efectiva, con las excepciones de la API, es `app.state.policy_holder.current`; `revision` entra en la clave de las decisiones cacheadas.
 - Un detector nuevo agrega su id a `supply_shield.policy.Rule` y su valor por defecto a `DEFAULT_RULES` (y a `config/policy.yaml`).
 
 ## Pendiente en otras tareas
 
-- **D3-6**: el motor de evaluación llama a `evaluate` con los hallazgos de todos los detectores y cachea la decisión.
+- **D3-7**: logs, métricas y auditoría.

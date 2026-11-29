@@ -93,3 +93,18 @@ def test_cli_scan_missing_lockfile_exits_2(capsys: pytest.CaptureFixture[str]) -
     captured = capsys.readouterr()
     assert code == 2
     assert "error:" in captured.err
+
+
+def _lists_missing(*args: object, **kwargs: object) -> None:
+    raise FileNotFoundError("missing lists")
+
+
+async def test_build_analyzers_keeps_osv_when_typosquatting_lists_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("supply_shield.cli.TyposquattingAnalyzer.from_files", _lists_missing)
+    analyzers = cli.build_analyzers(Settings(_env_file=None))
+    try:
+        assert [analyzer.rule for analyzer in analyzers] == ["vulnerability", "known_malware"]
+    finally:
+        await cli._close_osv_clients()

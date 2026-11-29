@@ -14,14 +14,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+import httpx
 import structlog
 from pydantic import ValidationError
 
 from supply_shield import __version__
 from supply_shield.analyzers.typosquatting import SeverityThresholds, TyposquattingAnalyzer
+from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.api.admin.sync import EXPIRED_GRACE
+from supply_shield.cache import MemoryCache
 from supply_shield.config import Settings, get_settings
 from supply_shield.core import Analyzer, RequestContext
+from supply_shield.core.evaluator import EvaluationRequest
 from supply_shield.db import session as db_session
 from supply_shield.db.repository import SqlAdminRepository
 from supply_shield.logging import configure_logging
@@ -38,6 +42,7 @@ from supply_shield.scan import ScanReport, scan_lockfile_entries
 _logger = structlog.get_logger(__name__)
 
 _DB_EXCEPTIONS_TIMEOUT_SECONDS = 5.0
+_osv_clients: list[httpx.AsyncClient] = []
 
 
 async def build_policy(settings: Settings) -> Policy:
@@ -83,13 +88,14 @@ async def _load_db_exceptions(settings: Settings) -> dict[UUID, PolicyException]
 
 
 def build_analyzers(settings: Settings) -> tuple[Analyzer, ...]:
-    """Analizadores disponibles para escanear un lockfile.
+    """Analizadores del escaneo: typosquatting y los dos de OSV.
 
-    Solo typosquatting: dependency confusion se decide en el proxy en el momento de
-    la resolución (un nombre interno pedido al registro público); un lockfile ya
-    resolvió sus URLs, así que marcar nombres internos ahí sería falso positivo
-    (ADR 0011). Las heurísticas y OSV llegan con sus fuentes de metadata.
+    Dependency confusion se decide en el proxy en el momento de la resolución
+    (un nombre interno pedido al registro público); un lockfile ya resolvió sus
+    URLs, así que marcarlo ahí sería falso positivo (ADR 0011). Las heurísticas
+    esperan la metadata del registro, que este comando no descarga.
     """
+    collected: list[Analyzer] = []
     try:
         thresholds = SeverityThresholds(
             report=settings.typosquatting_report_threshold,
@@ -97,12 +103,12 @@ def build_analyzers(settings: Settings) -> tuple[Analyzer, ...]:
             high=settings.typosquatting_high_threshold,
             critical=settings.typosquatting_critical_threshold,
         )
-        return (
+        collected.append(
             TyposquattingAnalyzer.from_files(
                 settings.popular_packages_dir,
                 settings.typosquatting_allowlist_file,
                 thresholds=thresholds,
-            ),
+            )
         )
     except Exception:
         _logger.warning(
@@ -110,7 +116,15 @@ def build_analyzers(settings: Settings) -> tuple[Analyzer, ...]:
             popular_dir=str(settings.popular_packages_dir),
             exc_info=True,
         )
-        return ()
+    osv_http = httpx.AsyncClient()
+    _osv_clients.append(osv_http)
+    collected.extend(build_osv_analyzers(osv_http, settings))
+    return tuple(collected)
+
+
+async def _close_osv_clients() -> None:
+    while _osv_clients:
+        await _osv_clients.pop().aclose()
 
 
 async def _run_scan_async(lockfile: Path, *, project: str, settings: Settings) -> ScanReport:
@@ -121,12 +135,19 @@ async def _run_scan_async(lockfile: Path, *, project: str, settings: Settings) -
         client=f"supply-shield-cli/{__version__}",
     )
     policy = await build_policy(settings)
-    return await scan_lockfile_entries(
-        entries,
-        context=context,
-        policy=policy,
-        analyzers=build_analyzers(settings),
-    )
+    try:
+        return await scan_lockfile_entries(
+            entries,
+            context=context,
+            policy=policy,
+            analyzers=build_analyzers(settings),
+            evaluation=EvaluationRequest(
+                cache=MemoryCache.from_settings(settings),
+                timeout_seconds=settings.analyzer_timeout_seconds,
+            ),
+        )
+    finally:
+        await _close_osv_clients()
 
 
 def run_scan(lockfile: Path, *, project: str, settings: Settings) -> ScanReport:
