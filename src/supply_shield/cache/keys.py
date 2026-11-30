@@ -17,6 +17,18 @@ def findings_cache_key(package: PackageRef) -> str:
     return f"findings:{package.identity}:{_version_part(package)}"
 
 
-def decision_cache_key(package: PackageRef, project: str) -> str:
-    """Clave de la decisión de política de una versión de paquete en un proyecto."""
-    return f"decision:{project}:{package.identity}:{_version_part(package)}"
+def decision_cache_key(
+    package: PackageRef,
+    project: str,
+    *,
+    revision: int | None = None,
+) -> str:
+    """Clave de la decisión de política de una versión de paquete en un proyecto.
+
+    ``revision`` es la de ``PolicyHolder``. Sin ella, una excepción nueva
+    reutilizaría la decisión cacheada.
+    """
+    key = f"decision:{project}:{package.identity}:{_version_part(package)}"
+    if revision is None:
+        return key
+    return f"{key}:r{revision}"

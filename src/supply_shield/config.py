@@ -8,6 +8,10 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Tiempo máximo de cada detector al evaluar un paquete. El escaneo lo usa
+# cuando quien llama no pasa otro valor.
+DEFAULT_ANALYZER_TIMEOUT_SECONDS = 15.0
+
 
 class Settings(BaseSettings):
     """Configuración de ejecución: única fuente de cada valor ajustable."""
@@ -72,6 +76,9 @@ class Settings(BaseSettings):
     osv_max_retries: int = Field(default=2, ge=0)
     osv_backoff_factor: float = Field(default=0.5, gt=0)
     osv_max_concurrency: int = Field(default=8, ge=1)
+    # Tiempo máximo de cada detector en una evaluación. Es independiente del
+    # timeout de OSV: si un detector se cuelga, los demás siguen.
+    analyzer_timeout_seconds: float = Field(default=DEFAULT_ANALYZER_TIMEOUT_SECONDS, gt=0)
 
     # Heuristic risk rules. Thresholds live here so they can be changed without
     # touching the rule implementations.

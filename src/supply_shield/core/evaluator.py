@@ -1,0 +1,207 @@
+"""Evaluación de un paquete: detectores en paralelo, política y caché.
+
+Los detectores se inyectan. Este módulo no elige cuáles corren: quien construye
+el evaluador pasa la lista, y un detector nuevo no tiene que tocarlo.
+"""
+
+import asyncio
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import structlog
+from pydantic import ValidationError
+
+from supply_shield.cache.keys import decision_cache_key
+from supply_shield.cache.protocol import Cache, CacheKind
+from supply_shield.config import DEFAULT_ANALYZER_TIMEOUT_SECONDS
+from supply_shield.core.analyzer import Analyzer, IncompleteAnalysisError
+from supply_shield.core.finding import Finding
+from supply_shield.core.package_ref import PackageRef
+from supply_shield.core.policy_decision import PolicyDecision
+from supply_shield.core.request_context import RequestContext
+from supply_shield.policy.engine import evaluate
+from supply_shield.policy.failure_modes import apply_failures
+from supply_shield.policy.models import Policy
+
+_logger = structlog.get_logger(__name__)
+
+
+class EvaluationGate:
+    """Comparte una sola corrida entre evaluaciones simultáneas de la misma clave.
+
+    El escaneo de un lockfile y dos peticiones a la vez usan la misma compuerta
+    para no consultar OSV dos veces por el mismo paquete.
+    """
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.inflight: dict[str, asyncio.Task[PolicyDecision]] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationRequest:
+    """Caché, revisión de la política y tiempo límite de una evaluación.
+
+    ``revision`` es la de ``PolicyHolder``: entra en la clave para no reutilizar
+    una decisión cuando cambia una excepción. ``gate`` se comparte entre
+    peticiones; sin ella cada evaluación usa la suya.
+    """
+
+    cache: Cache | None = None
+    revision: int = 0
+    timeout_seconds: float = DEFAULT_ANALYZER_TIMEOUT_SECONDS
+    gate: EvaluationGate | None = None
+
+
+class PackageEvaluator:
+    """Corre los detectores de un paquete y devuelve la decisión de la política.
+
+    Una decisión ya cacheada para esta revisión de la política se devuelve sin
+    llamar detectores. Una decisión degradada no se guarda: cuando la fuente
+    vuelva, la siguiente petición tiene que poder verla.
+    """
+
+    def __init__(
+        self,
+        analyzers: Sequence[Analyzer],
+        policy: Policy,
+        evaluation: EvaluationRequest | None = None,
+    ) -> None:
+        options = evaluation if evaluation is not None else EvaluationRequest()
+        self._analyzers = tuple(analyzers)
+        self._policy = policy
+        self._cache = options.cache
+        self._revision = options.revision
+        self._timeout = options.timeout_seconds
+        self._gate = options.gate if options.gate is not None else EvaluationGate()
+
+    async def evaluate_package(
+        self,
+        package: PackageRef,
+        context: RequestContext,
+    ) -> PolicyDecision:
+        """Decide qué hacer con ``package`` pedido desde ``context``."""
+        key = decision_cache_key(package, context.project, revision=self._revision)
+        cached = await self._cached(key)
+        if cached is not None:
+            return cached
+        task = await self._start(package, context, key)
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done():
+                self._gate.inflight.pop(key, None)
+
+    async def _start(
+        self,
+        package: PackageRef,
+        context: RequestContext,
+        key: str,
+    ) -> asyncio.Task[PolicyDecision]:
+        async with self._gate.lock:
+            task = self._gate.inflight.get(key)
+            if task is None:
+                task = asyncio.create_task(
+                    self._compute(package, context, key),
+                    name=f"evaluate:{key}",
+                )
+                self._gate.inflight[key] = task
+            return task
+
+    async def _compute(
+        self,
+        package: PackageRef,
+        context: RequestContext,
+        key: str,
+    ) -> PolicyDecision:
+        findings, failed = await self._run(package, context)
+        decision = evaluate(findings, context, self._policy)
+        if failed:
+            decision = apply_failures(decision, failed, context, self._policy)
+        cache = self._cache
+        if cache is not None and not decision.degraded:
+            await self._store(cache, key, package, decision)
+        return decision
+
+    async def _run(
+        self,
+        package: PackageRef,
+        context: RequestContext,
+    ) -> tuple[list[Finding], tuple[str, ...]]:
+        async def one(analyzer: Analyzer) -> tuple[list[Finding], str | None]:
+            rule = analyzer.rule
+            try:
+                found = await asyncio.wait_for(
+                    analyzer.analyze(package, context),
+                    timeout=self._timeout,
+                )
+            except TimeoutError:
+                _logger.warning(
+                    "evaluator.analyzer_timeout",
+                    analyzer=type(analyzer).__name__,
+                    rule=rule,
+                    package=package.purl,
+                    timeout_seconds=self._timeout,
+                )
+                return [], rule
+            except IncompleteAnalysisError as error:
+                _logger.warning(
+                    "evaluator.analyzer_incomplete",
+                    analyzer=type(analyzer).__name__,
+                    rule=rule,
+                    package=package.purl,
+                    findings=len(error.findings),
+                    reason=str(error),
+                )
+                return list(error.findings), rule
+            except Exception:
+                _logger.warning(
+                    "evaluator.analyzer_failed",
+                    analyzer=type(analyzer).__name__,
+                    rule=rule,
+                    package=package.purl,
+                    exc_info=True,
+                )
+                return [], rule
+            return list(found), None
+
+        parts = await asyncio.gather(*(one(analyzer) for analyzer in self._analyzers))
+        findings: list[Finding] = []
+        failed: list[str] = []
+        for found, rule in parts:
+            findings.extend(found)
+            if rule is not None:
+                failed.append(rule)
+        return findings, tuple(dict.fromkeys(failed))
+
+    async def _cached(self, key: str) -> PolicyDecision | None:
+        if self._cache is None:
+            return None
+        raw = await self._cache.get(key)
+        if raw is None:
+            return None
+        try:
+            return PolicyDecision.model_validate(raw)
+        except ValidationError:
+            _logger.warning("evaluator.cache_invalid", key=key)
+            return None
+
+    async def _store(
+        self,
+        cache: Cache,
+        key: str,
+        package: PackageRef,
+        decision: PolicyDecision,
+    ) -> None:
+        advisory_ids = tuple(
+            dict.fromkeys(
+                advisory_id for finding in decision.findings for advisory_id in finding.advisory_ids
+            )
+        )
+        await cache.set(
+            key,
+            decision.model_dump(mode="json"),
+            kind=CacheKind.DECISIONS,
+            package=package,
+            advisory_ids=advisory_ids,
+        )

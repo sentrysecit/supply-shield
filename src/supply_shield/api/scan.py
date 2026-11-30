@@ -15,7 +15,11 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from supply_shield.api.auth import get_request_context
+from supply_shield.cache.memory import MemoryCache
+from supply_shield.cache.redis import RedisCache
+from supply_shield.config import DEFAULT_ANALYZER_TIMEOUT_SECONDS
 from supply_shield.core import Analyzer, RequestContext
+from supply_shield.core.evaluator import EvaluationGate, EvaluationRequest
 from supply_shield.core.model_config import FROZEN
 from supply_shield.db import session as db_session
 from supply_shield.db.models import Build, Decision, Project, Sbom
@@ -53,6 +57,13 @@ def _analyzers(request: Request) -> tuple[Analyzer, ...]:
         msg = "Analyzers not initialized"
         raise RuntimeError(msg)
     return analyzers
+
+
+def _timeout(request: Request) -> float:
+    raw = getattr(request.app.state, "analyzer_timeout_seconds", None)
+    if isinstance(raw, int | float) and not isinstance(raw, bool):
+        return float(raw)
+    return DEFAULT_ANALYZER_TIMEOUT_SECONDS
 
 
 def _policy(request: Request) -> Policy:
@@ -144,11 +155,21 @@ async def scan_lockfile(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(error),
             ) from error
+        holder = getattr(request.app.state, "policy_holder", None)
+        revision = holder.revision if isinstance(holder, PolicyHolder) else 0
+        cache = getattr(request.app.state, "decision_cache", None)
+        gate = getattr(request.app.state, "evaluation_gate", None)
         report = await scan_lockfile_entries(
             entries,
             context=context,
             policy=_policy(request),
             analyzers=_analyzers(request),
+            evaluation=EvaluationRequest(
+                cache=cache if isinstance(cache, MemoryCache | RedisCache) else None,
+                revision=revision,
+                timeout_seconds=_timeout(request),
+                gate=gate if isinstance(gate, EvaluationGate) else None,
+            ),
         )
         sbom_json = json.dumps(report.sbom)
         stored = await _persist_scan(report, context, sbom_json)
