@@ -45,14 +45,15 @@ servidor: carga la base del archivo y, si la base de datos es alcanzable (con ti
 decisión por paquete y el SBOM; exit 0 si nada bloquea, 1 si algo queda BLOCK, 2 si el
 lockfile no existe o no parsea.
 
-**Analizadores incluidos.** Solo typosquatting. **Dependency confusion queda fuera del
+**Analizadores incluidos.** Typosquatting y los dos detectores de OSV (vulnerabilidades y
+malware), en paralelo y con tiempo límite (D3-6). **Dependency confusion queda fuera del
 escaneo a propósito**: se detecta en el proxy en el momento de la resolución (nombre
 interno pedido al registro público); un lockfile ya resolvió sus URLs y los parsers no
 conservan `resolved`, así que marcar nombres internos ahí era falso positivo (visto en
 la review de PR #63). Queda como trabajo pendiente: conservar `resolved` en los parsers
-para distinguir origen público/privado. El pipeline recibe la lista de analizadores por
-inyección, así que cuando lleguen OSV (D3-3) y las heurísticas con metadata les basta
-agregarlos.
+para distinguir origen público/privado. Las heurísticas esperan la metadata del registro,
+que el escaneo de lockfiles no descarga. El pipeline recibe la lista de analizadores por
+inyección.
 
 ## Alternativas consideradas
 
@@ -74,5 +75,4 @@ agregarlos.
   `build_analyzers` y entran solos en API y CLI.
 - El SBOM generado incluye los hallazgos como `vulnerabilities`, así que el artefacto
   sirve para auditoría (NTIA) y para el re-escaneo periódico (D3-8).
-- Trabajo pendiente: con D3-3 (OSV) y los parsers de metadata de registro llegarán los
-  analizadores de vulnerabilidades y heurísticas al escaneo.
+- Trabajo pendiente: las heurísticas entran cuando el escaneo tenga la metadata del registro.

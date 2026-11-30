@@ -11,9 +11,12 @@ from fastapi import FastAPI
 
 from supply_shield import __version__
 from supply_shield.analyzers.typosquatting import SeverityThresholds, TyposquattingAnalyzer
+from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.api import admin, auth, health, scan
 from supply_shield.api.admin.sync import refresh_loop, safe_refresh
+from supply_shield.cache import MemoryCache
 from supply_shield.config import Settings, get_settings
+from supply_shield.core.evaluator import EvaluationGate
 from supply_shield.db import get_session_factory, init_engine
 from supply_shield.db.project_tokens import ProjectTokenRepository, SqlProjectTokenRepository
 from supply_shield.db.repository import AdminRepository, SqlAdminRepository
@@ -77,16 +80,26 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         upstream_client: httpx.AsyncClient | None = getattr(app.state, "upstream_client", None)
         if upstream_client is not None:
             await upstream_client.aclose()
+        osv_http: httpx.AsyncClient | None = getattr(app.state, "osv_http", None)
+        if osv_http is not None:
+            await osv_http.aclose()
 
 
 def _init_analyzers(app: FastAPI, settings: Settings) -> None:
-    """Registra los analizadores del escaneo de lockfiles (D5-6).
+    """Registra los analizadores del escaneo de lockfiles.
 
-    Solo typosquatting: dependency confusion se decide en el proxy al resolver
-    (nombre interno pedido al registro público); un lockfile ya resolvió sus URLs
-    y marcar nombres internos ahí sería falso positivo (ADR 0011).
+    Typosquatting y los dos detectores de OSV. Dependency confusion se decide
+    en el proxy al resolver (nombre interno pedido al registro público); un
+    lockfile ya resolvió sus URLs y marcarlo ahí sería falso positivo (ADR 0011).
+    Las heurísticas necesitan la metadata del registro, que este escaneo no baja.
     """
-    app.state.analyzers = (app.state.typosquatting_analyzer,)
+    osv_http = httpx.AsyncClient()
+    app.state.osv_http = osv_http
+    vulnerability, malware = build_osv_analyzers(osv_http, settings)
+    app.state.analyzers = (app.state.typosquatting_analyzer, vulnerability, malware)
+    app.state.decision_cache = MemoryCache.from_settings(settings)
+    app.state.evaluation_gate = EvaluationGate()
+    app.state.analyzer_timeout_seconds = settings.analyzer_timeout_seconds
 
 
 def _init_pypi(app: FastAPI, settings: Settings) -> None:
