@@ -20,7 +20,7 @@ from supply_shield.core.finding import Finding
 from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.policy_decision import PolicyDecision
 from supply_shield.core.request_context import RequestContext
-from supply_shield.metrics import record_decision
+from supply_shield.metrics import record_decision, record_finding
 from supply_shield.policy.engine import assess, evaluate
 from supply_shield.policy.failure_modes import apply_failures
 from supply_shield.policy.models import Policy
@@ -86,7 +86,6 @@ class PackageEvaluator:
         key = decision_cache_key(package, context.project, revision=self._revision)
         cached = await self._cached(key)
         if cached is not None:
-            self._count(cached, context, ())
             _audit(package, context, cached, cached=True)
             return cached
         task = await self._start(package, context, key)
@@ -189,10 +188,10 @@ class PackageEvaluator:
     ) -> None:
         outcomes = assess(decision.findings, context, self._policy, now=datetime.now(UTC))
         for outcome in outcomes:
-            record_decision(outcome.finding.rule, outcome.mode.value)
+            record_finding(outcome.finding.rule, outcome.mode.value)
         for rule in failed:
             mode = self._policy.rule_for(rule, context.project).on_failure
-            record_decision(rule, mode.value)
+            record_finding(rule, mode.value)
 
     async def _cached(self, key: str) -> PolicyDecision | None:
         if self._cache is None:
@@ -235,6 +234,7 @@ def _audit(
     cached: bool,
 ) -> None:
     """Deja constancia de la decisión servida, sin datos de autenticación."""
+    record_decision(decision.action.value)
     rules = list(dict.fromkeys(finding.rule for finding in decision.findings))
     advisories = list(
         dict.fromkeys(

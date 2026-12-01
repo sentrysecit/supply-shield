@@ -2,11 +2,15 @@
 
 import time
 
+import structlog
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from supply_shield.logging import bind_request_id, clear_request_context
 from supply_shield.metrics import ecosystem_for_path, observe_request
+
+_logger = structlog.get_logger(__name__)
+_INTERNAL_SERVER_ERROR = 500
 
 
 def _header(scope: Scope, name: bytes) -> str:
@@ -49,15 +53,33 @@ class RequestIdMiddleware:
             return
         request_id = bind_request_id(_header(scope, b"x-request-id"))
         started = time.perf_counter()
+        response_started = False
 
         async def send_with_id(message: Message) -> None:
+            nonlocal response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-Id"] = request_id
             await send(message)
 
         try:
             await self.app(scope, receive, send_with_id)
+        except Exception:
+            # El id sigue en el contexto: quien registre la traza puede correlacionarla.
+            # Si la respuesta no empezó, este 500 lleva el encabezado. El middleware
+            # exterior de Starlette ve que ya hubo respuesta y solo relanza.
+            _logger.exception("http.unhandled_error")
+            if not response_started:
+                await send_with_id(
+                    {
+                        "type": "http.response.start",
+                        "status": _INTERNAL_SERVER_ERROR,
+                        "headers": [(b"content-type", b"text/plain; charset=utf-8")],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b"Internal Server Error"})
+            raise
         finally:
             path = scope.get("path")
             observe_request(

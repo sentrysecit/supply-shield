@@ -13,7 +13,10 @@ from supply_shield.config import Settings
 # Un id que llega del cliente solo se reutiliza si no puede romper el log:
 # corto, sin espacios ni saltos de línea.
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-_SENSITIVE_KEY = ("token", "authorization", "password", "secret", "api_key")
+_SENSITIVE_KEYS = frozenset({"token", "authorization", "password", "secret", "api_key"})
+_SENSITIVE_SUFFIXES = ("_token", "_password", "_secret", "_api_key")
+_CREDENTIAL = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
+_URL_USERINFO = re.compile(r"(?<=://)[^/@\s]+@")
 _REDACTED = "[redacted]"
 
 
@@ -37,25 +40,36 @@ def clear_request_context() -> None:
 
 
 def redact_secrets(_logger: object, _method: str, event: EventDict) -> EventDict:
-    """Sustituye tokens y secretos para que ningún log los conserve."""
-    redacted: EventDict = {}
-    for key, value in event.items():
-        sensitive_key = isinstance(key, str) and _is_sensitive(key)
-        sensitive_value = isinstance(value, str) and _is_credential(value)
-        if sensitive_key or sensitive_value:
-            redacted[key] = _REDACTED
-        else:
-            redacted[key] = value
-    return redacted
+    """Sustituye tokens y secretos, también anidados y dentro de trazas."""
+    return {key: _scrub_field(key, value) for key, value in event.items()}
+
+
+def _scrub_field(key: object, value: object) -> object:
+    if isinstance(key, str) and _is_sensitive(key):
+        return _REDACTED
+    return _scrub(value)
+
+
+def _scrub(value: object) -> object:
+    if isinstance(value, str):
+        without_credentials = _CREDENTIAL.sub(
+            lambda match: f"{match.group(1)} {_REDACTED}",
+            value,
+        )
+        return _URL_USERINFO.sub(f"{_REDACTED}@", without_credentials)
+    if isinstance(value, dict):
+        return {item_key: _scrub_field(item_key, item) for item_key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub(item) for item in value)
+    return value
 
 
 def _is_sensitive(key: str) -> bool:
+    """Nombre completo o sufijo. ``token_id`` es un identificador, no un secreto."""
     lowered = key.lower().replace("-", "_")
-    return any(part in lowered for part in _SENSITIVE_KEY)
-
-
-def _is_credential(value: str) -> bool:
-    return value.startswith("Bearer ") or value.startswith("Basic ")
+    return lowered in _SENSITIVE_KEYS or lowered.endswith(_SENSITIVE_SUFFIXES)
 
 
 class _StderrLogger:
@@ -87,14 +101,21 @@ def configure_logging(settings: Settings) -> None:
     """
     processors: list[Processor] = [
         structlog.contextvars.merge_contextvars,
-        redact_secrets,
         structlog.processors.add_log_level,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
     ]
     if settings.environment == "production":
-        processors += [structlog.processors.dict_tracebacks, structlog.processors.JSONRenderer()]
+        processors += [
+            structlog.processors.dict_tracebacks,
+            redact_secrets,
+            structlog.processors.JSONRenderer(),
+        ]
     else:
-        processors.append(structlog.dev.ConsoleRenderer())
+        processors += [
+            structlog.processors.format_exc_info,
+            redact_secrets,
+            structlog.dev.ConsoleRenderer(),
+        ]
 
     structlog.configure(
         processors=processors,

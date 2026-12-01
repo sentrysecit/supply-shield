@@ -9,7 +9,7 @@ El motor ya decide por paquete, pero un fallo en producción no se podía seguir
 
 ## Decisión
 
-Usaremos un id por petición HTTP (y uno por ejecución del CLI), propagado con las context vars de structlog y devuelto en `X-Request-Id`. Las métricas viven en `GET /metrics`, sin token, con etiquetas de baja cardinalidad: la plantilla de la ruta, el ecosistema, la regla y el modo. Cada decisión servida escribe un evento `audit.decision`. Los logs van a stderr y un processor tapa tokens, contraseñas y valores `Bearer ` o `Basic `.
+Usaremos un id por petición HTTP (y uno por ejecución del CLI), propagado con las context vars de structlog y devuelto en `X-Request-Id`, también cuando la respuesta es un 500. Las métricas viven en `GET /metrics`, sin token. `supply_shield_decisions_total` cuenta decisiones servidas por acción; `supply_shield_findings_total` cuenta hallazgos por regla y modo. Cada decisión servida escribe un evento `audit.decision`. Los logs van a stderr. Un processor, después de convertir la traza en datos, tapa claves secretas, credenciales `bearer`/`basic` en cualquier parte del texto y el usuario de una URL. `token_id` no es un secreto.
 
 ## Alternativas consideradas
 
@@ -18,6 +18,6 @@ Usaremos un id por petición HTTP (y uno por ejecución del CLI), propagado con 
 
 ## Consecuencias
 
-- Un bloqueo se puede contar por regla y seguir en los logs con el mismo id de la petición.
+- Un bloqueo se puede contar por acción y por regla, y seguir en los logs con el mismo id de la petición, incluido un 500.
 - `/metrics` queda abierto en el mismo puerto que `/healthz`. Quien lo publique debe tratarlo como una sonda, no como una API de usuario.
 - El re-escaneo y los webhooks pueden engancharse al evento `audit.decision` sin cambiar el motor.

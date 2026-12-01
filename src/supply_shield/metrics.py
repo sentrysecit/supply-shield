@@ -13,10 +13,15 @@ HTTP_REQUEST_DURATION = Histogram(
     labelnames=("route", "ecosystem"),
     buckets=_DURATION_BUCKETS,
 )
+FINDINGS = Counter(
+    "supply_shield_findings",
+    "Hallazgos clasificados por regla y modo.",
+    labelnames=("rule", "mode"),
+)
 DECISIONS = Counter(
     "supply_shield_decisions",
-    "Decisiones de política por regla y modo.",
-    labelnames=("rule", "mode"),
+    "Decisiones servidas por acción.",
+    labelnames=("action",),
 )
 CACHE_LOOKUPS = Counter(
     "supply_shield_cache_lookups",
@@ -35,9 +40,14 @@ def observe_request(route: str, ecosystem: str, seconds: float) -> None:
     HTTP_REQUEST_DURATION.labels(route=route, ecosystem=ecosystem).observe(seconds)
 
 
-def record_decision(rule: str, mode: str) -> None:
-    """Cuenta una decisión aplicada a una regla."""
-    DECISIONS.labels(rule=rule, mode=mode).inc()
+def record_finding(rule: str, mode: str) -> None:
+    """Cuenta un hallazgo ya clasificado, o el modo de falla de un detector."""
+    FINDINGS.labels(rule=rule, mode=mode).inc()
+
+
+def record_decision(action: str) -> None:
+    """Cuenta una decisión servida a quien pidió el paquete."""
+    DECISIONS.labels(action=action).inc()
 
 
 def record_cache_lookup(kind: str, result: str) -> None:
