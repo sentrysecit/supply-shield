@@ -1,8 +1,8 @@
 """Unit tests for structured logging in npm proxy routes (S9-S11).
 
-S9 y S10 comprueban stdout porque configure_logging usa cache_logger_on_first_use=True:
-los loggers de routes.py pueden estar cacheados antes de que capture_logs() reemplace
-el pipeline, por lo que los eventos llegan a stdout en lugar de al capturador interno.
+S9 y S10 comprueban stderr porque los logs van ahí (el stdout queda para la salida
+del CLI) y configure_logging usa cache_logger_on_first_use=True: los loggers de
+routes.py pueden estar cacheados antes de que capture_logs() reemplace el pipeline.
 S11 parchea _log directamente para evitar depender del nivel de log global (INFO filtra DEBUG).
 """
 
@@ -73,9 +73,9 @@ async def test_packument_request_emits_structlog_events(
     captured = capfd.readouterr()
 
     assert response.status_code == 200
-    assert "npm.packument.request" in captured.out
-    assert "npm.packument.served" in captured.out
-    assert "express" in captured.out
+    assert "npm.packument.request" in captured.err
+    assert "npm.packument.served" in captured.err
+    assert "express" in captured.err
 
 
 # --- S10: tarball request logs -----------------------------------------------
@@ -95,9 +95,9 @@ async def test_tarball_request_emits_structlog_events(
     captured = capfd.readouterr()
 
     assert response.status_code == 200
-    assert "npm.tarball.request" in captured.out
-    assert "npm.tarball.streaming" in captured.out
-    assert "express" in captured.out
+    assert "npm.tarball.request" in captured.err
+    assert "npm.tarball.streaming" in captured.err
+    assert "express" in captured.err
 
 
 # --- S11: rewrite_tarballs debug log ------------------------------------------

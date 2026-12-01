@@ -23,12 +23,13 @@ from supply_shield.analyzers.typosquatting import SeverityThresholds, Typosquatt
 from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.api.admin.sync import EXPIRED_GRACE
 from supply_shield.cache import MemoryCache
+from supply_shield.cache.observed import ObservedCache
 from supply_shield.config import Settings, get_settings
 from supply_shield.core import Analyzer, RequestContext
 from supply_shield.core.evaluator import EvaluationRequest
 from supply_shield.db import session as db_session
 from supply_shield.db.repository import SqlAdminRepository
-from supply_shield.logging import configure_logging
+from supply_shield.logging import bind_request_id, clear_request_context, configure_logging
 from supply_shield.policy import (
     Policy,
     PolicyException,
@@ -135,6 +136,7 @@ async def _run_scan_async(lockfile: Path, *, project: str, settings: Settings) -
         client=f"supply-shield-cli/{__version__}",
     )
     policy = await build_policy(settings)
+    bind_request_id()
     try:
         return await scan_lockfile_entries(
             entries,
@@ -142,11 +144,12 @@ async def _run_scan_async(lockfile: Path, *, project: str, settings: Settings) -
             policy=policy,
             analyzers=build_analyzers(settings),
             evaluation=EvaluationRequest(
-                cache=MemoryCache.from_settings(settings),
+                cache=ObservedCache(MemoryCache.from_settings(settings)),
                 timeout_seconds=settings.analyzer_timeout_seconds,
             ),
         )
     finally:
+        clear_request_context()
         await _close_osv_clients()
 
 

@@ -19,6 +19,7 @@ from typing import Literal
 import httpx
 
 from supply_shield.config import Settings
+from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.upstream import (
     UpstreamHostError,
     UpstreamRequestError,
@@ -98,16 +99,20 @@ class UpstreamDownload:
                 hasher.update(chunk)
                 seen += len(chunk)
                 if seen > self._max_bytes:
-                    raise UpstreamTooLargeError(
+                    failure = UpstreamTooLargeError(
                         f"upstream {self._url} exceeded the {self._max_bytes}-byte limit",
                     )
+                    record_upstream_error(failure, self._url.host)
+                    raise failure
                 yield chunk
         finally:
             await self._response.aclose()
         if self._expected_hex is not None and hasher.hexdigest() != self._expected_hex:
-            raise UpstreamIntegrityError(
+            mismatch = UpstreamIntegrityError(
                 f"{self._algorithm.upper()} of {self._url} did not match the expected digest",
             )
+            record_upstream_error(mismatch, self._url.host)
+            raise mismatch
 
     async def aclose(self) -> None:
         """Libera la conexión upstream sin leer el resto del cuerpo."""
@@ -142,9 +147,15 @@ async def open_upstream_download(
     try:
         response = await client.send(request, stream=True)
     except httpx.TransportError as error:
-        raise UpstreamRequestError(f"upstream GET {parsed} failed") from error
+        failure = UpstreamRequestError(f"upstream GET {parsed} failed")
+        record_upstream_error(failure, parsed.host)
+        raise failure from error
     try:
         _check_response(response, parsed, max_bytes)
+    except (UpstreamHostError, UpstreamRequestError, UpstreamTooLargeError) as error:
+        record_upstream_error(error, parsed.host)
+        await response.aclose()
+        raise
     except BaseException:
         await response.aclose()
         raise

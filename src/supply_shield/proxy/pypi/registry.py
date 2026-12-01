@@ -10,6 +10,7 @@ import httpx
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, UpstreamMetadata
 from supply_shield.core.naming import normalize_package_name
+from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.pypi.metadata import parse_pypi_metadata
 from supply_shield.proxy.pypi.models import SimpleProject
 from supply_shield.proxy.pypi.parse import (
@@ -24,6 +25,7 @@ PYPI_JSON_BASE = "https://pypi.org/pypi"
 
 _NOT_FOUND = 404
 _ERROR_STATUS_LOWER = 400
+_SERVER_ERROR = 500
 _SIMPLE_ACCEPT = "application/vnd.pypi.simple.v1+json, text/html;q=0.1"
 
 
@@ -116,4 +118,8 @@ class PyPIRegistry:
         if response.status_code == _NOT_FOUND:
             raise ProjectNotFoundError(url)
         if response.status_code >= _ERROR_STATUS_LOWER:
-            raise UpstreamRequestError(f"upstream {url} returned status {response.status_code}")
+            failure = UpstreamRequestError(f"upstream {url} returned status {response.status_code}")
+            # Un 5xx ya se contó en upstream_get; aquí quedan los 4xx que no son 404.
+            if response.status_code < _SERVER_ERROR:
+                record_upstream_error(failure, httpx.URL(url).host)
+            raise failure
