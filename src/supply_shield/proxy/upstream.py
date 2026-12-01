@@ -13,6 +13,7 @@ import httpx
 import structlog
 
 from supply_shield.config import Settings
+from supply_shield.metrics import record_upstream_error
 
 logger = structlog.get_logger(__name__)
 
@@ -110,23 +111,35 @@ async def upstream_get(
             response = await _get_bounded(
                 client, parsed, settings.upstream_max_response_bytes, headers
             )
+        except UpstreamTooLargeError as error:
+            record_upstream_error(error, parsed.host)
+            raise
         except httpx.TransportError as error:
             if attempt >= max_retries:
-                raise UpstreamRequestError(f"upstream GET {parsed} failed") from error
+                failure = UpstreamRequestError(f"upstream GET {parsed} failed")
+                record_upstream_error(failure, parsed.host)
+                raise failure from error
             await _sleep_and_log(parsed, attempt, settings, reason=type(error).__name__)
             attempt += 1
             continue
 
         if _REDIRECT_STATUS_LOWER <= response.status_code < _REDIRECT_STATUS_UPPER:
-            raise UpstreamHostError(
+            rejected = UpstreamHostError(
                 f"redirect {response.status_code} from {parsed} is not followed",
             )
+            record_upstream_error(rejected, parsed.host)
+            raise rejected
 
         if response.status_code >= _SERVER_ERROR_STATUS_LOWER and attempt < max_retries:
             await _sleep_and_log(parsed, attempt, settings, reason=f"HTTP {response.status_code}")
             attempt += 1
             continue
 
+        if response.status_code >= _SERVER_ERROR_STATUS_LOWER:
+            record_upstream_error(
+                UpstreamRequestError(f"upstream GET {parsed} returned {response.status_code}"),
+                parsed.host,
+            )
         return response
 
 

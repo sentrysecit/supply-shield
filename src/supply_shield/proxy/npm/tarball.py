@@ -6,6 +6,7 @@ import httpx
 import structlog
 
 from supply_shield.config import Settings
+from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.download import UpstreamDownload, open_upstream_download
 from supply_shield.proxy.npm.packument import (
     ExpectedDigest,
@@ -23,6 +24,7 @@ ABBREVIATED_ACCEPT = "application/vnd.npm.install-v1+json; q=1.0, application/js
 _TARBALL_PATH_SUFFIX = "/-/"
 _OK_STATUS = 200
 _NOT_FOUND_STATUS = 404
+_SERVER_ERROR = 500
 _log = structlog.get_logger(__name__)
 
 
@@ -55,9 +57,15 @@ async def resolve_tarball(
     if response.status_code == _NOT_FOUND_STATUS:
         raise TarballNotFoundError(f"package {package} not found upstream")
     if response.status_code != _OK_STATUS:
-        raise UpstreamRequestError(
+        failure = UpstreamRequestError(
             f"upstream packument for {package} returned {response.status_code}",
         )
+        # Un 5xx ya se contó en upstream_get; aquí quedan los 4xx que no son 404.
+        if response.status_code < _SERVER_ERROR:
+            request = response.request
+            host = request.url.host if request is not None else None
+            record_upstream_error(failure, host)
+        raise failure
 
     packument = parse_packument(response)
     suffix = f"{_TARBALL_PATH_SUFFIX}{filename}"

@@ -14,7 +14,10 @@ from supply_shield.analyzers.typosquatting import SeverityThresholds, Typosquatt
 from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.api import admin, auth, health, scan
 from supply_shield.api.admin.sync import refresh_loop, safe_refresh
+from supply_shield.api.metrics import router as metrics_router
+from supply_shield.api.request_id import RequestIdMiddleware
 from supply_shield.cache import MemoryCache
+from supply_shield.cache.observed import ObservedCache
 from supply_shield.config import Settings, get_settings
 from supply_shield.core.evaluator import EvaluationGate
 from supply_shield.db import get_session_factory, init_engine
@@ -38,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Supply-Shield", version=__version__, lifespan=_lifespan)
     app.include_router(health.router)
+    app.include_router(metrics_router)
     app.include_router(npm_routes.router)
     app.include_router(admin.router)
     app.include_router(pypi_router)
@@ -49,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _init_typosquatting(app, settings)
     _init_pypi(app, settings)
     _init_analyzers(app, settings)
+    app.add_middleware(RequestIdMiddleware)
     return app
 
 
@@ -97,7 +102,7 @@ def _init_analyzers(app: FastAPI, settings: Settings) -> None:
     app.state.osv_http = osv_http
     vulnerability, malware = build_osv_analyzers(osv_http, settings)
     app.state.analyzers = (app.state.typosquatting_analyzer, vulnerability, malware)
-    app.state.decision_cache = MemoryCache.from_settings(settings)
+    app.state.decision_cache = ObservedCache(MemoryCache.from_settings(settings))
     app.state.evaluation_gate = EvaluationGate()
     app.state.analyzer_timeout_seconds = settings.analyzer_timeout_seconds
 
