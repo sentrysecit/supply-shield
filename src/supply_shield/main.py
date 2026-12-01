@@ -10,6 +10,7 @@ import structlog
 from fastapi import FastAPI
 
 from supply_shield import __version__
+from supply_shield.analyzers.dependency_confusion import DependencyConfusionAnalyzer
 from supply_shield.analyzers.typosquatting import SeverityThresholds, TyposquattingAnalyzer
 from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.api import admin, auth, health, scan
@@ -102,6 +103,7 @@ def _init_analyzers(app: FastAPI, settings: Settings) -> None:
     app.state.osv_http = osv_http
     vulnerability, malware = build_osv_analyzers(osv_http, settings)
     app.state.analyzers = (app.state.typosquatting_analyzer, vulnerability, malware)
+    app.state.dependency_confusion = DependencyConfusionAnalyzer(settings.projects_file)
     app.state.decision_cache = ObservedCache(MemoryCache.from_settings(settings))
     app.state.evaluation_gate = EvaluationGate()
     app.state.analyzer_timeout_seconds = settings.analyzer_timeout_seconds

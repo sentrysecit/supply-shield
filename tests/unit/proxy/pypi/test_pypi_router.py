@@ -11,6 +11,7 @@ import respx
 from supply_shield.config import Settings
 from supply_shield.proxy.download import UpstreamIntegrityError
 from supply_shield.proxy.pypi.accept import JSON_MEDIA_TYPE
+from supply_shield.proxy.pypi.registry import ProjectNotFoundError, PyPIRegistry
 
 PyPIClientFactory = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
 
@@ -33,6 +34,17 @@ SIMPLE_JSON = {
         }
     ],
 }
+
+
+@pytest.fixture(autouse=True)
+def _skip_pypi_json_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """El índice de estas pruebas no necesita la JSON API; un 404 deja seguir sin ella."""
+
+    async def _missing(self: object, name: str) -> None:
+        raise ProjectNotFoundError(name)
+
+    monkeypatch.setattr(PyPIRegistry, "fetch_metadata", _missing)
+
 
 JSON_HEADERS = {"content-type": "application/vnd.pypi.simple.v1+json"}
 HTML_HEADERS = {"content-type": "text/html"}

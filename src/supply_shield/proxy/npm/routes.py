@@ -16,15 +16,28 @@ from starlette.background import BackgroundTask
 
 from supply_shield.api.auth import get_request_context
 from supply_shield.config import Settings, get_settings
+from supply_shield.core.enums import DecisionAction, Ecosystem
+from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.request_context import RequestContext
 from supply_shield.proxy.dependencies import get_upstream_client
+from supply_shield.proxy.enforcement import (
+    DECISION_HEADER,
+    EnforcementTarget,
+    blocked_response,
+    blocked_versions,
+    decide_versions,
+    drop_blocked_npm_versions,
+    strictest_action,
+)
 from supply_shield.proxy.npm.packument import (
     IntegrityUnavailableError,
     InvalidPackumentError,
     fetch_packument,
     parse_packument,
     rewrite_tarballs,
+    to_upstream_metadata,
     validate_package_name,
+    versions_of,
 )
 from supply_shield.proxy.npm.tarball import TarballNotFoundError, open_tarball, resolve_tarball
 from supply_shield.proxy.upstream import (
@@ -102,7 +115,9 @@ async def _serve_packument(package: str, request: Request, proxy: _ProxyRequest)
             if upstream_response.status_code == status.HTTP_200_OK
             else None
         )
+        action = DecisionAction.ALLOW.value
         if packument is not None:
+            action = await _apply_npm_policy(request, proxy, package, packument)
             rewrite_tarballs(packument, proxy.settings.proxy_base_url)
     except _HANDLED_ERRORS as error:
         return _upstream_error(error, "npm.packument.upstream_error", package=package)
@@ -110,7 +125,11 @@ async def _serve_packument(package: str, request: Request, proxy: _ProxyRequest)
     media_type = upstream_response.headers.get("content-type", "application/json")
     if packument is not None:
         _log.info("npm.packument.served", package=package, status=status.HTTP_200_OK)
-        return JSONResponse(content=packument, media_type=media_type)
+        return JSONResponse(
+            content=packument,
+            media_type=media_type,
+            headers={DECISION_HEADER: action},
+        )
 
     _log.info(
         "npm.packument.upstream_status",
@@ -145,7 +164,35 @@ async def get_scoped_packument(
     return await _serve_packument(f"{scope}/{name}", request, proxy)
 
 
-async def _serve_tarball(package: str, filename: str, proxy: _ProxyRequest) -> Response:
+async def _apply_npm_policy(
+    request: Request,
+    proxy: _ProxyRequest,
+    package: str,
+    packument: dict[str, Any],
+) -> str:
+    """Quita las versiones bloqueadas y devuelve la acción más estricta de la respuesta."""
+    metadata = to_upstream_metadata(packument)
+    decisions = await decide_versions(
+        request.app,
+        proxy.settings,
+        metadata,
+        EnforcementTarget(
+            Ecosystem.NPM,
+            package,
+            tuple(versions_of(packument)),
+            proxy.context,
+        ),
+    )
+    blocked = blocked_versions(decisions)
+    if blocked:
+        _log.info("npm.packument.versions_blocked", package=package, versions=sorted(blocked))
+    drop_blocked_npm_versions(packument, blocked)
+    return strictest_action(decisions.values()).value
+
+
+async def _serve_tarball(
+    package: str, filename: str, request: Request, proxy: _ProxyRequest
+) -> Response:
     """Lógica compartida para resolver y servir un tarball (scoped o no).
 
     La descarga upstream se abre y se valida antes de responder, así que un error
@@ -160,11 +207,28 @@ async def _serve_tarball(package: str, filename: str, proxy: _ProxyRequest) -> R
     _log.info("npm.tarball.request", package=package, filename=filename, project=project)
     try:
         tarball = await resolve_tarball(proxy.client, package, filename, proxy.settings)
+        decisions = await decide_versions(
+            request.app,
+            proxy.settings,
+            tarball.metadata,
+            EnforcementTarget(Ecosystem.NPM, package, (tarball.version,), proxy.context),
+        )
+        decision = decisions.get(tarball.version)
+        if decision is not None and decision.action is DecisionAction.BLOCK:
+            _log.info(
+                "npm.tarball.blocked",
+                package=package,
+                filename=filename,
+                version=tarball.version,
+            )
+            refused = PackageRef.of(Ecosystem.NPM, package, tarball.version)
+            return blocked_response(refused, decision)
         download = await open_tarball(proxy.client, tarball, proxy.settings)
     except _HANDLED_ERRORS as error:
         return _upstream_error(
             error, "npm.tarball.upstream_error", package=package, filename=filename
         )
+    action = DecisionAction.ALLOW if decision is None else decision.action
     _log.info("npm.tarball.streaming", package=package, filename=filename)
     # Sin Content-Length a propósito: con la respuesta por chunks, cortar el stream
     # cuando el hash no coincide deja al cliente con un cuerpo incompleto que rechaza.
@@ -172,13 +236,16 @@ async def _serve_tarball(package: str, filename: str, proxy: _ProxyRequest) -> R
         download.iter_verified(),
         media_type="application/octet-stream",
         background=BackgroundTask(download.aclose),
+        headers={DECISION_HEADER: action.value},
     )
 
 
 @router.get("/{package}/-/{filename}")
-async def get_tarball(package: str, filename: str, proxy: ProxyRequestDep) -> Response:
+async def get_tarball(
+    package: str, filename: str, request: Request, proxy: ProxyRequestDep
+) -> Response:
     """Sirve un tarball de un paquete sin scope, verificando su integridad."""
-    return await _serve_tarball(package, filename, proxy)
+    return await _serve_tarball(package, filename, request, proxy)
 
 
 @router.get("/{scope}/{name}/-/{filename}")
@@ -186,7 +253,8 @@ async def get_scoped_tarball(
     scope: str,
     name: str,
     filename: str,
+    request: Request,
     proxy: ProxyRequestDep,
 ) -> Response:
     """Sirve un tarball de un paquete con scope, verificando su integridad."""
-    return await _serve_tarball(f"{scope}/{name}", filename, proxy)
+    return await _serve_tarball(f"{scope}/{name}", filename, request, proxy)
