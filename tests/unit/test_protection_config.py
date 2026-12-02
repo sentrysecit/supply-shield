@@ -1,0 +1,105 @@
+"""Variables de configuración de la protección del proxy (D1-4, S47-S49)."""
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from supply_shield.config import Settings
+
+_ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
+_VARIABLES = (
+    "SUPPLY_SHIELD_MAX_REQUEST_BYTES",
+    "SUPPLY_SHIELD_REQUEST_TIMEOUT_SECONDS",
+    "SUPPLY_SHIELD_RATE_LIMIT_PER_MINUTE",
+    "SUPPLY_SHIELD_RATE_LIMIT_FAIL_OPEN",
+    "SUPPLY_SHIELD_RATE_LIMIT_BACKEND",
+    "SUPPLY_SHIELD_DOWNLOAD_MAX_SECONDS",
+    "SUPPLY_SHIELD_EXPOSE_DOCS",
+)
+
+
+def test_defaults_are_safe() -> None:  # S47
+    settings = Settings(_env_file=None)
+    assert 0 < settings.max_request_bytes <= 50 * 1024 * 1024
+    assert 0 < settings.request_timeout_seconds <= 120
+    assert settings.rate_limit_per_minute > 0
+    assert settings.rate_limit_fail_open is True
+    assert settings.rate_limit_backend == "memory"
+    assert settings.download_max_seconds == 3600
+    assert settings.expose_docs is False
+
+
+def test_values_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPPLY_SHIELD_MAX_REQUEST_BYTES", "2048")
+    monkeypatch.setenv("SUPPLY_SHIELD_REQUEST_TIMEOUT_SECONDS", "5")
+    monkeypatch.setenv("SUPPLY_SHIELD_RATE_LIMIT_PER_MINUTE", "100")
+    monkeypatch.setenv("SUPPLY_SHIELD_RATE_LIMIT_FAIL_OPEN", "false")
+    monkeypatch.setenv("SUPPLY_SHIELD_RATE_LIMIT_BACKEND", "redis")
+    settings = Settings(_env_file=None)
+    assert settings.max_request_bytes == 2048
+    assert settings.request_timeout_seconds == 5
+    assert settings.rate_limit_per_minute == 100
+    assert settings.rate_limit_fail_open is False
+    assert settings.rate_limit_backend == "redis"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_request_bytes", 0),
+        ("max_request_bytes", -1),
+        ("request_timeout_seconds", 0),
+        ("request_timeout_seconds", -1),
+        ("rate_limit_per_minute", 0),
+        ("rate_limit_backend", "memcached"),
+    ],
+)
+def test_invalid_values_stop_the_startup(field: str, value: object) -> None:  # S48
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"_env_file": None, field: value})
+
+
+# S99: ``inf > 0`` es verdadero, así que sin estas reglas un timeout infinito apagaría el
+# límite sin fallar. Cada límite tiene además un tope superior razonable.
+_TIMEOUTS = (
+    "request_timeout_seconds",
+    "download_max_seconds",
+    "upstream_connect_timeout_seconds",
+    "upstream_read_timeout_seconds",
+    "osv_timeout_seconds",
+    "analyzer_timeout_seconds",
+)
+
+
+@pytest.mark.parametrize("field", _TIMEOUTS)
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan", 1e308, "", " "])
+def test_timeouts_reject_infinite_and_absurd_values(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"_env_file": None, field: value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("request_timeout_seconds", 3601),
+        ("download_max_seconds", 86_401),
+        ("download_max_seconds", 0),
+        ("max_request_bytes", 1_073_741_825),  # > 1 GiB
+        ("rate_limit_per_minute", 1_000_001),
+        ("max_request_bytes", "inf"),
+        ("rate_limit_per_minute", "nan"),
+    ],
+)
+def test_limits_have_an_upper_bound(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"_env_file": None, field: value})
+
+
+def test_rate_limit_fails_open_by_default() -> None:  # S100: decisión fijada
+    assert Settings(_env_file=None).rate_limit_fail_open is True
+
+
+@pytest.mark.parametrize("variable", _VARIABLES)
+def test_variables_are_documented_in_env_example(variable: str) -> None:  # S49
+    assert f"{variable}=" in _ENV_EXAMPLE.read_text(encoding="utf-8")

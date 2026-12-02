@@ -140,10 +140,9 @@ async def test_admin_tokens_never_reach_the_logs(
     assert ADMIN_TOKEN not in rendered
 
 
-async def test_the_openapi_documents_the_admin_security_scheme(
-    anonymous: httpx.AsyncClient,
-) -> None:
-    spec = (await anonymous.get("/openapi.json")).json()
+def test_the_openapi_documents_the_admin_security_scheme(admin_app: FastAPI) -> None:
+    # /openapi.json está cerrado por defecto (D1-4, S89): se lee el esquema de la app.
+    spec = admin_app.openapi()
 
     assert spec["components"]["securitySchemes"]["AdminToken"]["scheme"] == "bearer"
     for path, operations in spec["paths"].items():
