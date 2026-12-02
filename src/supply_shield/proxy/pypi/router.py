@@ -131,7 +131,7 @@ async def simple_index(
 
 
 @router.get("/simple/{project}")
-async def simple_index_redirect(project: str, registry: RegistryDep) -> RedirectResponse:
+async def simple_index_redirect(project: str) -> RedirectResponse:
     """Redirige ``/simple/<nombre>`` a su forma canónica con barra final.
 
     Sin auth, como hacía ``redirect_slashes``; un nombre inválido da 404 y nunca
@@ -143,9 +143,10 @@ async def simple_index_redirect(project: str, registry: RegistryDep) -> Redirect
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="invalid package name"
         ) from error
-    base_url = registry.settings.proxy_base_url
+    # Relativa: el cliente la resuelve contra la URL que usó, así que ni el ``Host``
+    # ni el nombre pueden llevarlo a otro sitio (CodeQL py/url-redirection).
     return RedirectResponse(
-        f"{base_url}/pypi/simple/{project}/", status_code=status.HTTP_307_TEMPORARY_REDIRECT
+        f"/pypi/simple/{project}/", status_code=status.HTTP_307_TEMPORARY_REDIRECT
     )
 
 
