@@ -1,0 +1,406 @@
+"""La política quita versiones de la metadata y niega el archivo directo."""
+
+import base64
+import hashlib
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+import respx
+from fastapi import FastAPI
+
+from supply_shield.config import Settings, get_settings
+from supply_shield.core import (
+    DecisionAction,
+    Ecosystem,
+    Finding,
+    PackageRef,
+    RequestContext,
+    Severity,
+)
+from supply_shield.core.evaluator import PackageEvaluator
+from supply_shield.logging import configure_logging
+from supply_shield.policy import Policy
+from supply_shield.proxy.enforcement import (
+    DECISION_HEADER,
+    EnforcementTarget,
+    blocked_versions,
+    drop_blocked_npm_versions,
+    evaluate_versions,
+    newest_version,
+    version_is_blocked,
+)
+from supply_shield.proxy.npm.routes import router as npm_router
+from supply_shield.proxy.pypi import PyPIRegistry
+from supply_shield.proxy.pypi import router as pypi_router
+from supply_shield.proxy.pypi.accept import JSON_MEDIA_TYPE
+from supply_shield.proxy.upstream import build_upstream_client
+
+_TOKEN = "enforcement-token"  # noqa: S105 - token de prueba
+_CONTEXT = RequestContext(project="enforcement-tests")
+_SHA = "ab" * 32
+
+
+class _Store:
+    """Almacén de un solo token, sin hash, para estas pruebas."""
+
+    async def verify(self, token: str) -> str | None:
+        """Devuelve el proyecto de prueba si el token coincide."""
+        return _CONTEXT.project if token == _TOKEN else None
+
+
+class _Blocks:
+    """Bloquea una versión concreta como malware conocido."""
+
+    rule = "known_malware"
+
+    def __init__(self, version: str) -> None:
+        self._version = version
+
+    async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+        """Un hallazgo crítico solo para la versión indicada."""
+        del context
+        if package.version != self._version:
+            return []
+        return [
+            Finding(
+                rule="known_malware",
+                severity=Severity.CRITICAL,
+                source="osv",
+                detail="known malware",
+                package=package,
+                advisory_ids=("MAL-2024-0001",),
+            )
+        ]
+
+
+class _Warns:
+    """Advierte por scripts de instalación, sin bloquear."""
+
+    rule = "install_scripts"
+
+    async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+        """Un hallazgo leve en cualquier versión."""
+        del context
+        return [
+            Finding(
+                rule="install_scripts",
+                severity=Severity.LOW,
+                source="heuristics",
+                detail="install script",
+                package=package,
+            )
+        ]
+
+
+class _Memory:
+    """Guarda las acciones que el proxy le pide persistir."""
+
+    def __init__(self) -> None:
+        self.actions: list[DecisionAction] = []
+
+    async def record_decision(
+        self,
+        package: PackageRef,
+        context: RequestContext,
+        decision: object,
+    ) -> None:
+        """Anota la acción. No es una base de verdad."""
+        del package, context
+        action = getattr(decision, "action", None)
+        if isinstance(action, DecisionAction):
+            self.actions.append(action)
+
+
+def _npm_packument() -> dict[str, object]:
+    def version(number: str) -> dict[str, object]:
+        return {
+            "version": number,
+            "dist": {
+                "tarball": f"https://registry.npmjs.org/left-pad/-/left-pad-{number}.tgz",
+                "shasum": "ab" * 20,
+            },
+        }
+
+    return {
+        "name": "left-pad",
+        "versions": {
+            "1.0.0": version("1.0.0"),
+            "2.0.0": version("2.0.0"),
+            "2.1.0-beta.1": version("2.1.0-beta.1"),
+        },
+        "dist-tags": {"latest": "2.0.0", "beta": "2.1.0-beta.1"},
+    }
+
+
+def _app(settings: Settings, upstream: httpx.AsyncClient, *, pypi: bool) -> FastAPI:
+    app = FastAPI()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.state.token_store = _Store()
+    app.state.upstream_client = upstream
+    app.state.analyzers = (_Blocks("2.0.0"),)
+    if pypi:
+        app.state.pypi_registry = PyPIRegistry(upstream, settings)
+        app.include_router(pypi_router)
+    else:
+        app.include_router(npm_router)
+    return app
+
+
+@pytest.fixture
+async def npm_client() -> AsyncIterator[httpx.AsyncClient]:
+    """Cliente npm autenticado, con la versión 2.0.0 bloqueada."""
+    settings = Settings.model_validate(
+        {"_env_file": None, "upstream_max_retries": 0, "upstream_backoff_factor": 0.001}
+    )
+    upstream = build_upstream_client(settings)
+    app = _app(settings, upstream, pypi=False)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            headers={"Authorization": f"Bearer {_TOKEN}"},
+        ) as client:
+            yield client
+    finally:
+        await upstream.aclose()
+
+
+def test_newest_version_skips_prereleases() -> None:
+    assert newest_version(["2.1.0-beta.1", "1.0.0", "not-a-version"]) == "1.0.0"
+    assert newest_version(["2.1.0-beta.1", "2.0.0-rc.1"]) == "2.1.0-beta.1"
+    assert newest_version(["not-a-version"]) is None
+
+
+def test_equivalent_versions_count_as_blocked() -> None:
+    assert version_is_blocked("5.0", frozenset({"5.0.0"}))
+    assert not version_is_blocked("5.1", frozenset({"5.0.0"}))
+
+
+def test_dropping_a_blocked_latest_points_at_the_newest_allowed() -> None:
+    packument = _npm_packument()
+    drop_blocked_npm_versions(packument, frozenset({"2.0.0"}))
+    versions = packument["versions"]
+    assert isinstance(versions, dict)
+    assert set(versions) == {"1.0.0", "2.1.0-beta.1"}
+    tags = packument["dist-tags"]
+    assert isinstance(tags, dict)
+    assert tags["latest"] == "1.0.0"
+    assert "beta" in tags
+
+
+async def test_a_block_is_stored_and_an_allow_is_not() -> None:
+    memory = _Memory()
+    evaluator = PackageEvaluator((_Blocks("2.0.0"),), Policy())
+    decisions = await evaluate_versions(
+        evaluator,
+        EnforcementTarget(
+            Ecosystem.NPM,
+            "left-pad",
+            ("1.0.0", "2.0.0"),
+            _CONTEXT,
+            memory,
+        ),
+    )
+
+    assert blocked_versions(decisions) == frozenset({"2.0.0"})
+    assert memory.actions == [DecisionAction.BLOCK]
+
+
+async def test_a_database_error_does_not_fail_the_decision() -> None:
+    class _Down:
+        async def record_decision(
+            self,
+            package: PackageRef,
+            context: RequestContext,
+            decision: object,
+        ) -> None:
+            del package, context, decision
+            raise RuntimeError("db down")
+
+    decisions = await evaluate_versions(
+        PackageEvaluator((_Blocks("2.0.0"),), Policy()),
+        EnforcementTarget(Ecosystem.NPM, "left-pad", ("2.0.0",), _CONTEXT, _Down()),
+    )
+
+    assert decisions["2.0.0"].action is DecisionAction.BLOCK
+
+
+@respx.mock
+async def test_a_blocked_npm_version_leaves_the_packument(npm_client: httpx.AsyncClient) -> None:
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=_npm_packument())
+
+    response = await npm_client.get("/npm/left-pad")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body["versions"]) == {"1.0.0", "2.1.0-beta.1"}
+    assert body["dist-tags"]["latest"] == "1.0.0"
+    assert response.headers[DECISION_HEADER] == "block"
+
+
+@respx.mock
+async def test_a_warning_stays_in_the_packument_and_the_log(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    configure_logging(Settings.model_validate({"_env_file": None}))
+    settings = Settings.model_validate(
+        {"_env_file": None, "upstream_max_retries": 0, "upstream_backoff_factor": 0.001}
+    )
+    upstream = build_upstream_client(settings)
+    app = _app(settings, upstream, pypi=False)
+    app.state.analyzers = (_Warns(),)
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=_npm_packument())
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            headers={"Authorization": f"Bearer {_TOKEN}"},
+        ) as client:
+            response = await client.get("/npm/left-pad")
+    finally:
+        await upstream.aclose()
+
+    assert response.status_code == 200
+    assert "2.0.0" in response.json()["versions"]
+    assert response.headers[DECISION_HEADER] == "warn"
+    assert "audit.decision" in capfd.readouterr().err
+
+
+@respx.mock
+async def test_a_blocked_tarball_is_refused_without_downloading_it(
+    npm_client: httpx.AsyncClient,
+) -> None:
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=_npm_packument())
+    tarball = respx.get("https://registry.npmjs.org/left-pad/-/left-pad-2.0.0.tgz").respond(
+        200, content=b"should-not-be-fetched"
+    )
+
+    response = await npm_client.get("/npm/left-pad/-/left-pad-2.0.0.tgz")
+
+    assert response.status_code == 403
+    assert response.headers[DECISION_HEADER] == "block"
+    assert "known_malware" in response.text
+    assert "MAL-2024-0001" in response.text
+    assert "POST /api/v1/admin/exceptions" in response.text
+    assert tarball.call_count == 0
+
+
+@respx.mock
+async def test_an_allowed_tarball_is_the_upstream_bytes(npm_client: httpx.AsyncClient) -> None:
+    body = b"left-pad-bytes-intact"
+    digest = base64.b64encode(hashlib.sha512(body).digest()).decode()
+    packument = _npm_packument()
+    versions = packument["versions"]
+    assert isinstance(versions, dict)
+    dist = versions["1.0.0"]
+    assert isinstance(dist, dict)
+    inner = dist["dist"]
+    assert isinstance(inner, dict)
+    inner["integrity"] = f"sha512-{digest}"
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=packument)
+    respx.get("https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz").respond(200, content=body)
+
+    response = await npm_client.get("/npm/left-pad/-/left-pad-1.0.0.tgz")
+
+    assert response.status_code == 200
+    assert response.content == body
+    assert response.headers[DECISION_HEADER] == "allow"
+
+
+def _pypi_index() -> dict[str, object]:
+    def file(version: str) -> dict[str, object]:
+        return {
+            "filename": f"demo-{version}-py3-none-any.whl",
+            "url": f"https://files.pythonhosted.org/packages/ab/cd/demo-{version}-py3-none-any.whl",
+            "hashes": {"sha256": _SHA},
+            "size": 8,
+        }
+
+    return {
+        "meta": {"api-version": "1.1"},
+        "name": "demo",
+        "versions": ["1.0.0", "2.0.0"],
+        "files": [file("1.0.0"), file("2.0.0")],
+    }
+
+
+@pytest.fixture
+async def pypi_client() -> AsyncIterator[httpx.AsyncClient]:
+    """Cliente PyPI autenticado, con la versión 2.0.0 bloqueada."""
+    settings = Settings.model_validate(
+        {
+            "_env_file": None,
+            "upstream_max_retries": 0,
+            "upstream_backoff_factor": 0.001,
+            "proxy_base_url": "http://testserver",
+        }
+    )
+    upstream = build_upstream_client(settings)
+    app = _app(settings, upstream, pypi=True)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            headers={"Authorization": f"Bearer {_TOKEN}"},
+        ) as client:
+            yield client
+    finally:
+        await upstream.aclose()
+
+
+@respx.mock
+async def test_a_blocked_pypi_version_leaves_the_index(pypi_client: httpx.AsyncClient) -> None:
+    respx.get("https://pypi.org/simple/demo/").respond(
+        200,
+        json=_pypi_index(),
+        headers={"content-type": "application/vnd.pypi.simple.v1+json"},
+    )
+    respx.get("https://pypi.org/pypi/demo/json").respond(404)
+
+    response = await pypi_client.get(
+        "/pypi/simple/demo/",
+        headers={"Accept": JSON_MEDIA_TYPE},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    names = [item["filename"] for item in body["files"]]
+    assert names == ["demo-1.0.0-py3-none-any.whl"]
+    assert body["versions"] == ["1.0.0"]
+    assert response.headers[DECISION_HEADER] == "block"
+
+
+@respx.mock
+async def test_a_blocked_wheel_is_refused_without_downloading_it(
+    pypi_client: httpx.AsyncClient,
+) -> None:
+    wheel = respx.get(
+        "https://files.pythonhosted.org/packages/ab/cd/demo-2.0.0-py3-none-any.whl"
+    ).respond(200, content=b"should-not-be-fetched")
+    respx.get("https://pypi.org/pypi/demo/json").respond(404)
+
+    response = await pypi_client.get("/pypi/packages/ab/cd/demo-2.0.0-py3-none-any.whl")
+
+    assert response.status_code == 403
+    assert "MAL-2024-0001" in response.text
+    assert "excepción" in response.text
+    assert wheel.call_count == 0
+
+
+@respx.mock
+async def test_an_allowed_wheel_is_the_upstream_bytes(pypi_client: httpx.AsyncClient) -> None:
+    body = b"wheel-bytes-intact"
+    respx.get("https://files.pythonhosted.org/packages/ab/cd/demo-1.0.0-py3-none-any.whl").respond(
+        200, content=body
+    )
+    respx.get("https://pypi.org/pypi/demo/json").respond(404)
+
+    response = await pypi_client.get("/pypi/packages/ab/cd/demo-1.0.0-py3-none-any.whl")
+
+    assert response.status_code == 200
+    assert response.content == body
+    assert response.headers[DECISION_HEADER] == "allow"

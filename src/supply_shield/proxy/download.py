@@ -14,7 +14,7 @@ de en un 200 con el cuerpo cortado.
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Literal
 
 import httpx
@@ -147,8 +147,10 @@ class _VerifiedStreamingResponse(StreamingResponse):
     plazo vencido): sin este ``finally`` la conexión upstream quedaría abierta.
     """
 
-    def __init__(self, download: "UpstreamDownload") -> None:
-        super().__init__(download.iter_verified(), media_type="application/octet-stream")
+    def __init__(self, download: "UpstreamDownload", headers: Mapping[str, str] | None) -> None:
+        super().__init__(
+            download.iter_verified(), media_type="application/octet-stream", headers=headers
+        )
         self._download = download
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -158,13 +160,15 @@ class _VerifiedStreamingResponse(StreamingResponse):
             await self._download.aclose()
 
 
-def verified_response(download: "UpstreamDownload") -> StreamingResponse:
+def verified_response(
+    download: "UpstreamDownload", headers: Mapping[str, str] | None = None
+) -> StreamingResponse:
     """Respuesta HTTP que reenvía ``download`` verificado y siempre cierra el upstream.
 
     Sin ``Content-Length`` a propósito: cortar el stream cuando el hash no coincide
     deja al cliente con un cuerpo incompleto que rechaza.
     """
-    return _VerifiedStreamingResponse(download)
+    return _VerifiedStreamingResponse(download, headers)
 
 
 async def open_upstream_download(

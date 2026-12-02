@@ -50,6 +50,9 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
     """Cliente contra la app completa, sin red ni ``.env``, con un token de proyecto."""
     app = create_app(Settings(_env_file=None))
     app.state.token_store = _TokenStore()
+    # Esta prueba mira los logs de la ruta, no la política. Sin detectores no hay
+    # salida a OSV y la versión se sirve.
+    app.state.analyzers = ()
     transport = httpx.ASGITransport(app=app)
     headers = {"Authorization": f"Bearer {_TOKEN}"}
     async with httpx.AsyncClient(

@@ -16,6 +16,7 @@ import respx
 from prometheus_client import REGISTRY
 
 from supply_shield.proxy.pypi.accept import JSON_MEDIA_TYPE
+from supply_shield.proxy.pypi.registry import ProjectNotFoundError, PyPIRegistry
 
 _DIGEST = "a" * 64
 _FILES = "https://files.pythonhosted.org/packages"
@@ -43,6 +44,17 @@ _TRAVERSALS = [
     "@evil.com/x",
     ":80@evil.com/x",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _skip_pypi_json_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Estas pruebas miran la protección, no la política (D1-3): sin JSON API, un 404
+    deja seguir con el índice y las llamadas upstream son solo las que se prueban."""
+
+    async def _missing(self: object, name: str) -> None:
+        raise ProjectNotFoundError(name)
+
+    monkeypatch.setattr(PyPIRegistry, "fetch_metadata", _missing)
 
 
 def _rejections(reason: str) -> float:

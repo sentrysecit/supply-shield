@@ -163,15 +163,16 @@ def _parse_time(value: Any) -> datetime | None:
         return None
 
 
-def to_upstream_metadata(packument: dict[str, Any]) -> UpstreamMetadata:
+def to_upstream_metadata(packument: dict[str, Any], name: str | None = None) -> UpstreamMetadata:
     """Convierte un packument de npm al modelo común ``UpstreamMetadata``.
 
     Extrae las versiones con su fecha de publicación (de ``time``), los scripts
     de la versión ``latest`` y los mantenedores. Los detectores consumen este
     modelo sin conocer el formato específico de npm. Los campos con un tipo
-    inesperado se tratan como ausentes.
+    inesperado se tratan como ausentes. ``name`` es el paquete pedido (ya validado):
+    manda sobre el ``name`` del upstream, que puede faltar o nombrar otro paquete.
     """
-    name = packument.get("name", "")
+    name = name or packument.get("name", "")
     versions_data = versions_of(packument)
     time_data = packument.get("time", {}) if isinstance(packument.get("time"), dict) else {}
     dist_tags = (

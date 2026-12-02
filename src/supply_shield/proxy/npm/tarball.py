@@ -6,6 +6,7 @@ import httpx
 import structlog
 
 from supply_shield.config import Settings
+from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.download import UpstreamDownload, open_upstream_download
 from supply_shield.proxy.npm.packument import (
@@ -13,6 +14,7 @@ from supply_shield.proxy.npm.packument import (
     expected_digest,
     fetch_packument,
     parse_packument,
+    to_upstream_metadata,
     versions_of,
 )
 from supply_shield.proxy.upstream import UpstreamRequestError
@@ -33,10 +35,12 @@ class TarballNotFoundError(LookupError):
 
 
 class ResolvedTarball(NamedTuple):
-    """URL upstream de un tarball y el digest con el que se verifica."""
+    """URL upstream de un tarball, su digest, la versión y la metadata del paquete."""
 
     url: str
     digest: ExpectedDigest
+    version: str
+    metadata: UpstreamMetadata
 
 
 async def resolve_tarball(
@@ -69,7 +73,7 @@ async def resolve_tarball(
 
     packument = parse_packument(response)
     suffix = f"{_TARBALL_PATH_SUFFIX}{filename}"
-    for version in versions_of(packument).values():
+    for version_key, version in versions_of(packument).items():
         dist = version.get("dist") if isinstance(version, dict) else None
         if not isinstance(dist, dict):
             continue
@@ -84,8 +88,16 @@ async def resolve_tarball(
                 filename=filename,
                 algorithm=digest.algorithm,
             )
-        _log.info("npm.tarball.resolved", package=package, filename=filename, url=tarball_url)
-        return ResolvedTarball(tarball_url, digest)
+        _log.info(
+            "npm.tarball.resolved",
+            package=package,
+            filename=filename,
+            version=version_key,
+            url=tarball_url,
+        )
+        return ResolvedTarball(
+            tarball_url, digest, version_key, to_upstream_metadata(packument, package)
+        )
 
     raise TarballNotFoundError(f"no tarball matching {filename} found in {package}")
 

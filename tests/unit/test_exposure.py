@@ -45,6 +45,8 @@ class _TokenStore:
 def _app() -> FastAPI:
     app = create_app(Settings(_env_file=None, upstream_max_retries=0))
     app.state.token_store = _TokenStore()
+    # Se prueba la protección, no la política (D1-3): sin detectores no hay OSV.
+    app.state.analyzers = ()
 
     @app.get("/__boom")
     async def boom() -> None:

@@ -55,6 +55,8 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
     """Cliente contra la app completa, sin red ni ``.env``, con un token de proyecto."""
     app = create_app(Settings(_env_file=None, max_request_bytes=_MAX_BYTES, upstream_max_retries=0))
     app.state.token_store = _TokenStore()
+    # Se prueba la protección, no la política (D1-3): sin detectores no hay OSV.
+    app.state.analyzers = ()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http_client:
         yield http_client
@@ -124,6 +126,7 @@ async def test_npm_tarball_bytes_are_unchanged(client: httpx.AsyncClient) -> Non
 @respx.mock
 async def test_pypi_wheel_bytes_are_unchanged(client: httpx.AsyncClient) -> None:
     respx.get(_WHEEL_URL).respond(200, content=_WHEEL_BYTES)
+    respx.get("https://pypi.org/pypi/django/json").respond(404)  # sin metadata: sigue (D1-3)
     path = f"/pypi/packages/sha256/{_WHEEL_SHA}/ab/cd/Django-5.0-py3-none-any.whl"
     response = await client.get(path, headers=_AUTH)
     assert response.status_code == 200
