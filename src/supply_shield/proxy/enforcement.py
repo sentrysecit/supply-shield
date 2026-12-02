@@ -30,6 +30,7 @@ from supply_shield.analyzers.heuristics import (
     InstallScriptsAnalyzer,
     NewPackageAnalyzer,
 )
+from supply_shield.analyzers.vulnerabilities.client import OsvClient
 from supply_shield.cache import MemoryCache
 from supply_shield.cache.observed import ObservedCache
 from supply_shield.cache.protocol import Cache
@@ -155,7 +156,27 @@ async def decide_versions(
             target.context,
             decision_log_from(app),
         )
+    await _warm_osv(app, recorded)
     return await evaluate_versions(evaluator, recorded)
+
+
+async def _warm_osv(app: object, target: EnforcementTarget) -> None:
+    """Una consulta de OSV por paquete cuando la metadata trae varias versiones.
+
+    Un archivo es una sola versión y sigue el camino de siempre. El packument
+    no puede esperar a que cada versión histórica pida la suya.
+    """
+    client = getattr(getattr(app, "state", None), "osv_client", None)
+    if not isinstance(client, OsvClient):
+        return
+    packages: list[PackageRef] = []
+    for version in dict.fromkeys(target.versions):
+        try:
+            packages.append(PackageRef.of(target.ecosystem, target.name, version))
+        except ValidationError:
+            continue
+    if packages:
+        await client.warm(packages, target.context)
 
 
 async def evaluate_versions(

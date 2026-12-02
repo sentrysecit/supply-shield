@@ -44,6 +44,11 @@ class VulnerabilityAnalyzer:
     def __init__(self, client: OsvClient) -> None:
         self._client = client
 
+    @property
+    def client(self) -> OsvClient:
+        """Cliente de OSV compartido con el detector de malware."""
+        return self._client
+
     async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
         """Devuelve un hallazgo por cada vulnerabilidad, uniendo los alias."""
         lookup = await self._client.advisories_for(package, context=context)

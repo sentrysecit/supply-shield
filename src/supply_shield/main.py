@@ -13,6 +13,7 @@ from supply_shield import __version__
 from supply_shield.analyzers.dependency_confusion import DependencyConfusionAnalyzer
 from supply_shield.analyzers.typosquatting import SeverityThresholds, TyposquattingAnalyzer
 from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
+from supply_shield.analyzers.vulnerabilities.client import build_osv_http_client
 from supply_shield.api import admin, auth, health, scan
 from supply_shield.api.admin.sync import refresh_loop, safe_refresh
 from supply_shield.api.metrics import router as metrics_router
@@ -99,9 +100,10 @@ def _init_analyzers(app: FastAPI, settings: Settings) -> None:
     lockfile ya resolvió sus URLs y marcarlo ahí sería falso positivo (ADR 0011).
     Las heurísticas necesitan la metadata del registro, que este escaneo no baja.
     """
-    osv_http = httpx.AsyncClient()
+    osv_http = build_osv_http_client(settings)
     app.state.osv_http = osv_http
     vulnerability, malware = build_osv_analyzers(osv_http, settings)
+    app.state.osv_client = vulnerability.client
     app.state.analyzers = (app.state.typosquatting_analyzer, vulnerability, malware)
     app.state.dependency_confusion = DependencyConfusionAnalyzer(settings.projects_file)
     app.state.decision_cache = ObservedCache(MemoryCache.from_settings(settings))
