@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from supply_shield import __version__
 from supply_shield.analyzers.typosquatting import SeverityThresholds, TyposquattingAnalyzer
 from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
+from supply_shield.analyzers.vulnerabilities.client import build_osv_http_client
 from supply_shield.api.admin.sync import EXPIRED_GRACE
 from supply_shield.cache import MemoryCache
 from supply_shield.cache.observed import ObservedCache
@@ -117,7 +118,7 @@ def build_analyzers(settings: Settings) -> tuple[Analyzer, ...]:
             popular_dir=str(settings.popular_packages_dir),
             exc_info=True,
         )
-    osv_http = httpx.AsyncClient()
+    osv_http = build_osv_http_client(settings)
     _osv_clients.append(osv_http)
     collected.extend(build_osv_analyzers(osv_http, settings))
     return tuple(collected)

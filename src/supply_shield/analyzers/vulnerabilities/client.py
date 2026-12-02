@@ -7,6 +7,7 @@ corregidas.
 
 import asyncio
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import quote
 from weakref import WeakKeyDictionary
@@ -14,6 +15,7 @@ from weakref import WeakKeyDictionary
 import httpx
 import structlog
 
+from supply_shield.analyzers.vulnerabilities.ranges import affects_version
 from supply_shield.config import Settings
 from supply_shield.core.enums import Ecosystem
 from supply_shield.core.package_ref import PackageRef
@@ -34,7 +36,27 @@ _SERVER_ERROR = 500
 _HTTP_PORT = 80
 _HTTPS_PORT = 443
 _MAX_PAGES = 20
+_QUERY_BATCH_LIMIT = 1000
+_MIN_WARM_VERSIONS = 2
 _PACKAGE_RANGES = frozenset({"SEMVER", "ECOSYSTEM"})
+
+
+def build_osv_http_client(settings: Settings) -> httpx.AsyncClient:
+    """Cliente HTTP de OSV cuyo pool no vence antes que la consulta.
+
+    El tamaño es ``osv_max_concurrency``: no se abren más conexiones de las
+    que el cliente ya se permite usar, y quien espera un hueco aguanta lo
+    mismo que la petición. El pool por defecto vence a los cinco segundos y
+    esa espera se vería como una caída de OSV.
+    """
+    timeout = settings.osv_timeout_seconds
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout),
+        limits=httpx.Limits(
+            max_connections=settings.osv_max_concurrency,
+            max_keepalive_connections=settings.osv_max_concurrency,
+        ),
+    )
 
 
 class OsvError(Exception):
@@ -80,7 +102,11 @@ class OsvLookup:
 
 
 class OsvClient:
-    """Consulta en OSV los avisos que afectan a una versión de un paquete."""
+    """Consulta en OSV los avisos que afectan a un paquete.
+
+    ``advisories_for`` pide una versión. ``warm`` pide el nombre una vez y
+    reparte esos avisos entre las versiones de un packument.
+    """
 
     def __init__(self, http: httpx.AsyncClient, settings: Settings) -> None:
         self._http = http
@@ -118,6 +144,123 @@ class OsvClient:
         if context is None:
             return await self._load(package, omit_version=omit_version)
         return await self._memoized(package, context, omit_version=omit_version)
+
+    async def warm(self, packages: Sequence[PackageRef], context: RequestContext) -> None:
+        """Deja listos los avisos de varias versiones con una consulta por paquete.
+
+        La metadata trae todas las versiones publicadas. Pedir cada una por
+        separado llena el pool y el proxy las trata como fallo del detector de
+        malware. Aquí se pide el paquete por nombre, se aplican los rangos en
+        memoria y solo las versiones cuyo rango no se puede leer se confirman
+        en un lote.
+        """
+        groups: dict[tuple[str, str], list[PackageRef]] = {}
+        for package in packages:
+            if package.version is None:
+                continue
+            key = (package.ecosystem.value, package.registry_name)
+            groups.setdefault(key, []).append(package)
+        for members in groups.values():
+            if len(members) < _MIN_WARM_VERSIONS:
+                continue
+            await self._warm_group(members, context)
+
+    async def _warm_group(self, packages: list[PackageRef], context: RequestContext) -> None:
+        pending = await self._unseen(context, packages)
+        if len(pending) < _MIN_WARM_VERSIONS:
+            return
+        try:
+            identifiers = await self._query_ids(pending[0], omit_version=True)
+            documents, failed = await self._download_documents(identifiers)
+        except OsvError as error:
+            await self._remember_error(context, pending, str(error))
+            return
+        ready: list[tuple[PackageRef, OsvLookup]] = []
+        unsure: list[PackageRef] = []
+        for package in pending:
+            lookup = _lookup_for_version(package, identifiers, documents, failed)
+            if lookup is None:
+                unsure.append(package)
+            else:
+                ready.append((package, lookup))
+        await self._remember(context, ready)
+        if not unsure:
+            return
+        logger.info(
+            "osv_warm_version_batch",
+            package=unsure[0].registry_name,
+            ecosystem=unsure[0].ecosystem.value,
+            versions=len(unsure),
+        )
+        await self._warm_versions(unsure, context)
+
+    async def _warm_versions(self, packages: list[PackageRef], context: RequestContext) -> None:
+        try:
+            per_version = await self._query_many(packages)
+            unique = list(dict.fromkeys(advisory_id for ids in per_version for advisory_id in ids))
+            documents, failed = await self._download_documents(unique)
+        except OsvError as error:
+            await self._remember_error(context, packages, str(error))
+            return
+        by_id = {
+            advisory_id: document
+            for advisory_id, document in zip(unique, documents, strict=True)
+            if document is not None
+        }
+        failed_ids = {advisory_id for advisory_id in failed if advisory_id is not None}
+        ready: list[tuple[PackageRef, OsvLookup]] = []
+        for package, identifiers in zip(packages, per_version, strict=True):
+            ready.append((package, _lookup_from_ids(package, identifiers, by_id, failed_ids)))
+        await self._remember(context, ready)
+
+    async def _unseen(
+        self,
+        context: RequestContext,
+        packages: Sequence[PackageRef],
+    ) -> list[PackageRef]:
+        async with self._lock:
+            bucket = self._lookups.get(context) or {}
+            return [
+                package
+                for package in packages
+                if (
+                    package.ecosystem.value,
+                    package.registry_name,
+                    package.version,
+                )
+                not in bucket
+            ]
+
+    async def _remember(
+        self,
+        context: RequestContext,
+        items: Sequence[tuple[PackageRef, OsvLookup]],
+    ) -> None:
+        async with self._lock:
+            bucket = self._lookups.get(context)
+            if bucket is None:
+                bucket = {}
+                self._lookups[context] = bucket
+            for package, lookup in items:
+                key = (package.ecosystem.value, package.registry_name, package.version)
+                if key not in bucket:
+                    bucket[key] = asyncio.create_task(_return_lookup(lookup))
+
+    async def _remember_error(
+        self,
+        context: RequestContext,
+        packages: Sequence[PackageRef],
+        message: str,
+    ) -> None:
+        async with self._lock:
+            bucket = self._lookups.get(context)
+            if bucket is None:
+                bucket = {}
+                self._lookups[context] = bucket
+            for package in packages:
+                key = (package.ecosystem.value, package.registry_name, package.version)
+                if key not in bucket:
+                    bucket[key] = asyncio.create_task(_raise_osv(message))
 
     async def _memoized(
         self,
@@ -166,6 +309,47 @@ class OsvClient:
             seen.add(token)
         raise OsvError("OSV querybatch pagination did not finish")
 
+    async def _query_many(self, packages: Sequence[PackageRef]) -> list[list[str]]:
+        identifiers: list[list[str]] = [[] for _ in packages]
+        for start in range(0, len(packages), _QUERY_BATCH_LIMIT):
+            chunk = list(packages[start : start + _QUERY_BATCH_LIMIT])
+            pages = await self._query_chunk(chunk)
+            for offset, page_ids in enumerate(pages):
+                identifiers[start + offset] = page_ids
+        return identifiers
+
+    async def _query_chunk(self, packages: Sequence[PackageRef]) -> list[list[str]]:
+        identifiers: list[list[str]] = [[] for _ in packages]
+        pending = list(range(len(packages)))
+        tokens: list[str | None] = [None] * len(packages)
+        seen: list[set[str]] = [set() for _ in packages]
+        for _ in range(_MAX_PAGES):
+            if not pending:
+                return identifiers
+            payload = await self._post_json(
+                "/v1/querybatch",
+                _batch_body(packages, pending, tokens),
+            )
+            results = payload.get("results")
+            if not isinstance(results, list) or len(results) != len(pending):
+                raise OsvError("OSV querybatch response has no results")
+            next_pending: list[int] = []
+            for offset, index in enumerate(pending):
+                page = _as_dict(results[offset])
+                if page is None:
+                    raise OsvError("OSV querybatch result is not an object")
+                identifiers[index].extend(_page_ids(page))
+                token = _next_page_token(page)
+                if token is None:
+                    continue
+                if token in seen[index]:
+                    raise OsvError("OSV querybatch repeated a page token")
+                seen[index].add(token)
+                tokens[index] = token
+                next_pending.append(index)
+            pending = next_pending
+        raise OsvError("OSV querybatch pagination did not finish")
+
     async def _fetch_advisories(
         self,
         package: PackageRef,
@@ -173,18 +357,24 @@ class OsvClient:
     ) -> OsvLookup:
         if not identifiers:
             return OsvLookup(())
-        ordered: list[OsvAdvisory | None] = [None] * len(identifiers)
+        documents, failed = await self._download_documents(identifiers)
+        return _lookup_from_download(package, identifiers, documents, failed)
+
+    async def _download_documents(
+        self,
+        identifiers: list[str],
+    ) -> tuple[list[dict[str, object] | None], list[str | None]]:
+        ordered: list[dict[str, object] | None] = [None] * len(identifiers)
         failed: list[str | None] = [None] * len(identifiers)
+        if not identifiers:
+            return ordered, failed
         semaphore = asyncio.Semaphore(self._settings.osv_max_concurrency)
 
         async def fetch(index: int, advisory_id: str) -> None:
             async with semaphore:
                 try:
-                    document = await self._get_json(f"/v1/vulns/{quote(advisory_id, safe='')}")
-                    ordered[index] = _advisory_from_document(
-                        document,
-                        package,
-                        expected_id=advisory_id,
+                    ordered[index] = await self._get_json(
+                        f"/v1/vulns/{quote(advisory_id, safe='')}"
                     )
                 except OsvError:
                     failed[index] = advisory_id
@@ -193,9 +383,7 @@ class OsvClient:
         async with asyncio.TaskGroup() as group:
             for index, advisory_id in enumerate(identifiers):
                 group.create_task(fetch(index, advisory_id))
-        advisories = tuple(item for item in ordered if item is not None)
-        failed_ids = tuple(item for item in failed if item is not None)
-        return OsvLookup(advisories, failed_ids)
+        return ordered, failed
 
     async def _post_json(self, path: str, body: dict[str, object]) -> dict[str, object]:
         return await self._request("POST", path, json_body=body)
@@ -268,7 +456,7 @@ def _origin(base_url: str) -> str:
     return f"{parsed.scheme}://{host}{port}"
 
 
-def _query_body(
+def _one_query(
     package: PackageRef,
     page_token: str | None,
     *,
@@ -284,7 +472,129 @@ def _query_body(
         query["version"] = package.version
     if page_token is not None:
         query["page_token"] = page_token
-    return {"queries": [query]}
+    return query
+
+
+def _query_body(
+    package: PackageRef,
+    page_token: str | None,
+    *,
+    omit_version: bool,
+) -> dict[str, object]:
+    return {"queries": [_one_query(package, page_token, omit_version=omit_version)]}
+
+
+def _batch_body(
+    packages: Sequence[PackageRef],
+    pending: Sequence[int],
+    tokens: Sequence[str | None],
+) -> dict[str, object]:
+    queries = [_one_query(packages[index], tokens[index], omit_version=False) for index in pending]
+    return {"queries": queries}
+
+
+async def _return_lookup(lookup: OsvLookup) -> OsvLookup:
+    return lookup
+
+
+async def _raise_osv(message: str) -> OsvLookup:
+    raise OsvError(message)
+
+
+def _lookup_for_version(
+    package: PackageRef,
+    identifiers: list[str],
+    documents: list[dict[str, object] | None],
+    failed: list[str | None],
+) -> OsvLookup | None:
+    """Avisos que cubren esta versión. ``None`` si algún rango no se puede leer."""
+    version = package.version
+    if version is None:
+        return None
+    advisories: list[OsvAdvisory] = []
+    failed_ids: list[str] = []
+    for index, advisory_id in enumerate(identifiers):
+        missed = failed[index]
+        if missed is not None:
+            failed_ids.append(missed)
+            continue
+        document = documents[index]
+        if document is None:
+            failed_ids.append(advisory_id)
+            continue
+        covered = affects_version(
+            document,
+            name=package.name,
+            ecosystem=_OSV_ECOSYSTEM[package.ecosystem],
+            version=version,
+        )
+        if covered is None:
+            return None
+        if not covered:
+            continue
+        parsed = _parsed_advisory(document, package, advisory_id)
+        if parsed is None:
+            failed_ids.append(advisory_id)
+            continue
+        advisories.append(parsed)
+    return OsvLookup(tuple(advisories), tuple(failed_ids))
+
+
+def _lookup_from_download(
+    package: PackageRef,
+    identifiers: list[str],
+    documents: list[dict[str, object] | None],
+    failed: list[str | None],
+) -> OsvLookup:
+    advisories: list[OsvAdvisory] = []
+    failed_ids: list[str] = []
+    for index, advisory_id in enumerate(identifiers):
+        missed = failed[index]
+        if missed is not None:
+            failed_ids.append(missed)
+            continue
+        document = documents[index]
+        if document is None:
+            failed_ids.append(advisory_id)
+            continue
+        parsed = _parsed_advisory(document, package, advisory_id)
+        if parsed is None:
+            failed_ids.append(advisory_id)
+            continue
+        advisories.append(parsed)
+    return OsvLookup(tuple(advisories), tuple(failed_ids))
+
+
+def _lookup_from_ids(
+    package: PackageRef,
+    identifiers: list[str],
+    documents: dict[str, dict[str, object]],
+    failed_ids: set[str],
+) -> OsvLookup:
+    advisories: list[OsvAdvisory] = []
+    missed: list[str] = []
+    for advisory_id in dict.fromkeys(identifiers):
+        if advisory_id in failed_ids or advisory_id not in documents:
+            missed.append(advisory_id)
+            continue
+        parsed = _parsed_advisory(documents[advisory_id], package, advisory_id)
+        if parsed is None:
+            missed.append(advisory_id)
+            continue
+        advisories.append(parsed)
+    return OsvLookup(tuple(advisories), tuple(missed))
+
+
+def _parsed_advisory(
+    document: dict[str, object],
+    package: PackageRef,
+    advisory_id: str,
+) -> OsvAdvisory | None:
+    try:
+        return _advisory_from_document(document, package, expected_id=advisory_id)
+    except OsvError:
+        logger.warning("osv_advisory_fetch_failed", advisory_id=advisory_id)
+        return None
 
 
 def _first_page(payload: dict[str, object]) -> dict[str, object]:

@@ -5,20 +5,37 @@ Con ``index-url`` apuntando a ``<proxy>/pypi/simple``, pip y uv piden el índice
 por las rutas reescritas ``/pypi/packages/...``. Todas las rutas exigen el token de
 proyecto (ADR 0006). Sin barra final, Starlette redirige a la forma canónica
 (``redirect_slashes``), así que aquí no se construye ninguna URL de redirección.
-El bloqueo por política es la tarea D1-3.
+Antes de responder, cada versión pasa por la política (D1-3): las bloqueadas
+salen del índice y el archivo directo responde 403.
 """
 
 import re
 from typing import Annotated
 
+import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from supply_shield.api.auth import get_request_context
+from supply_shield.core.enums import DecisionAction, Ecosystem
+from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.request_context import RequestContext
+from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.proxy.download import open_upstream_download
+from supply_shield.proxy.enforcement import (
+    DECISION_HEADER,
+    EnforcementTarget,
+    blocked_response,
+    blocked_versions,
+    decide_versions,
+    index_versions,
+    metadata_from_simple,
+    parsed_distribution,
+    strictest_action,
+    without_blocked_releases,
+)
 from supply_shield.proxy.pypi.accept import JSON_MEDIA_TYPE, choose_index_format
 from supply_shield.proxy.pypi.models import IndexFormat
 from supply_shield.proxy.pypi.registry import (
@@ -99,15 +116,58 @@ async def simple_index(
         ) from error
     except _HANDLED_ERRORS as error:
         raise _http_error(error, "pypi.index.upstream_error", package=project) from error
+    fetched = await _optional_metadata(registry, parsed.name)
+    metadata = fetched if fetched is not None else metadata_from_simple(parsed)
+    names = list(
+        dict.fromkeys(
+            [*index_versions(parsed), *(release.version for release in metadata.versions)]
+        )
+    )
+    decisions = await decide_versions(
+        request.app,
+        registry.settings,
+        metadata,
+        EnforcementTarget(Ecosystem.PYPI, parsed.name, tuple(names), context),
+    )
+    blocked = blocked_versions(decisions)
+    if blocked:
+        _log.info("pypi.index.versions_blocked", package=parsed.name, versions=sorted(blocked))
+    visible = without_blocked_releases(parsed, blocked)
+    headers = {DECISION_HEADER: strictest_action(decisions.values()).value}
     base_url = registry.settings.proxy_base_url
     if choose_index_format(request.headers.get("accept")) is IndexFormat.JSON:
-        return JSONResponse(render_json(parsed, base_url), media_type=JSON_MEDIA_TYPE)
-    return HTMLResponse(render_html(parsed, base_url))
+        return JSONResponse(
+            render_json(visible, base_url),
+            media_type=JSON_MEDIA_TYPE,
+            headers=headers,
+        )
+    return HTMLResponse(render_html(visible, base_url), headers=headers)
+
+
+async def _optional_metadata(registry: PyPIRegistry, name: str) -> UpstreamMetadata | None:
+    """JSON API de PyPI. Si no responde, las heurísticas siguen con el índice simple."""
+    try:
+        return await registry.fetch_metadata(name)
+    except (
+        ProjectNotFoundError,
+        InvalidProjectNameError,
+        UpstreamHostError,
+        UpstreamRequestError,
+        UpstreamTooLargeError,
+        httpx.HTTPError,
+        ValueError,
+    ) as error:
+        _log.warning("pypi.metadata.unavailable", package=name, reason=type(error).__name__)
+        return None
 
 
 async def _serve_file(
-    registry: PyPIRegistry, path: str, expected_sha256: str | None, context: RequestContext
-) -> StreamingResponse:
+    request: Request,
+    registry: PyPIRegistry,
+    path: str,
+    expected_sha256: str | None,
+    context: RequestContext,
+) -> Response:
     """Abre la descarga upstream, la valida y la reenvía byte a byte.
 
     La metadata PEP 658 (``.metadata``) no se verifica con el hash del archivo:
@@ -115,8 +175,27 @@ async def _serve_file(
     """
     if ".." in path.split("/"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid file path")
+    parsed = parsed_distribution(path)
+    if parsed is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="invalid distribution filename",
+        )
+    name, version = parsed
+    metadata = await _optional_metadata(registry, name)
+    decisions = await decide_versions(
+        request.app,
+        registry.settings,
+        metadata,
+        EnforcementTarget(Ecosystem.PYPI, name, (version,), context),
+    )
+    decision = decisions.get(version)
+    if decision is not None and decision.action is DecisionAction.BLOCK:
+        _log.info("pypi.file.blocked", path=path, version=version, project=context.project)
+        return blocked_response(PackageRef.of(Ecosystem.PYPI, name, version), decision)
     if path.endswith(_METADATA_SUFFIX):
         expected_sha256 = None
+    action = DecisionAction.ALLOW if decision is None else decision.action
     _log.info("pypi.file.request", path=path, project=context.project)
     try:
         download = await open_upstream_download(
@@ -134,25 +213,26 @@ async def _serve_file(
         download.iter_verified(),
         media_type="application/octet-stream",
         background=BackgroundTask(download.aclose),
+        headers={DECISION_HEADER: action.value},
     )
 
 
 @router.get("/packages/sha256/{digest}/{path:path}")
 async def download_verified(
-    digest: str, path: str, registry: RegistryDep, context: AuthDep
-) -> StreamingResponse:
+    request: Request, digest: str, path: str, registry: RegistryDep, context: AuthDep
+) -> Response:
     """Reenvía el artefacto verificando su SHA-256 contra el de la ruta."""
     if _HEX256.fullmatch(digest) is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="sha256 must be a 64-character lowercase hex digest",
         )
-    return await _serve_file(registry, path, digest, context)
+    return await _serve_file(request, registry, path, digest, context)
 
 
 @router.get("/packages/{path:path}")
 async def download_artifact(
-    path: str, registry: RegistryDep, context: AuthDep
-) -> StreamingResponse:
+    request: Request, path: str, registry: RegistryDep, context: AuthDep
+) -> Response:
     """Reenvía el artefacto upstream byte a byte, sin verificar (el índice no trajo hash)."""
-    return await _serve_file(registry, path, None, context)
+    return await _serve_file(request, registry, path, None, context)
