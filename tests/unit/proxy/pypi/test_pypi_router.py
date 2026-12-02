@@ -77,6 +77,25 @@ async def test_simple_index_redirects_to_trailing_slash(client: httpx.AsyncClien
     assert response.headers["location"] == "http://testserver/pypi/simple/django/"
 
 
+async def test_redirect_ignores_the_client_host_header(client: httpx.AsyncClient) -> None:
+    response = await client.get(
+        "/pypi/simple/django", headers={"Host": "evil.example"}, follow_redirects=False
+    )
+    assert response.status_code == 307
+    assert response.headers["location"] == "http://testserver/pypi/simple/django/"
+
+
+async def test_redirect_rejects_an_invalid_project_name(client: httpx.AsyncClient) -> None:
+    response = await client.get("/pypi/simple/..evil", follow_redirects=False)
+    assert response.status_code == 404
+    assert "location" not in response.headers
+
+
+async def test_other_routes_do_not_redirect_on_trailing_slash(client: httpx.AsyncClient) -> None:
+    response = await client.get("/healthz/", headers={"Host": "evil.example"})
+    assert response.status_code == 404
+
+
 @respx.mock
 async def test_simple_index_returns_404_when_upstream_missing(client: httpx.AsyncClient) -> None:
     respx.get(SIMPLE_URL).respond(404)
