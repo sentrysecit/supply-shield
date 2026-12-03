@@ -348,6 +348,8 @@ _JS_BLOCK_SIGNALS = (
     "notarget",
     "no matching version",
     "err_pnpm_no_matching_version",
+    "err_pnpm_no_versions",
+    "no versions available",
     "err_pnpm_fetch_403",
     "blocked",
 )
