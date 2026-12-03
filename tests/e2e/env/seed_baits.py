@@ -137,10 +137,15 @@ def _verdaccio_token(client: httpx.Client, registry_url: str) -> str:
         "type": "user",
         "roles": [],
     }
-    response = client.put(
-        f"{registry_url}/-/user/org.couchdb.user:{username}",
-        json=payload,
-    )
+    user_url = f"{registry_url}/-/user/org.couchdb.user:{username}"
+    response = client.put(user_url, json=payload)
+    if response.status_code == 409:
+        # Si el usuario ya existe en el volumen tras una siembra parcial, autenticarlo.
+        response = client.put(
+            f"{user_url}/-rev/undefined",
+            json=payload,
+            auth=(username, cred),
+        )
     if response.status_code not in {200, 201}:
         msg = f"Verdaccio user setup failed ({response.status_code}): {response.text}"
         raise RuntimeError(msg)

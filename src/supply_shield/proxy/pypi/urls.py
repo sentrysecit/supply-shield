@@ -37,19 +37,35 @@ def _origin_key(url: str) -> tuple[str, str, int] | None:
     return parts.scheme, parts.hostname.lower(), effective_port
 
 
+def _relative_package_path(url: str, files_base_url: str) -> str | None:
+    """Devuelve la ruta ``packages/...`` relativa a ``files_base_url``, o ``None`` si no encaja."""
+    expected = _origin_key(files_base_url)
+    actual = _origin_key(url)
+    if expected is None or actual != expected:
+        return None
+    base_path = urlsplit(files_base_url).path.rstrip("/")
+    actual_path = urlsplit(url).path
+    if base_path:
+        prefix = f"{base_path}/"
+        if not actual_path.startswith(prefix):
+            return None
+        relative = actual_path[len(prefix) :]
+    else:
+        relative = actual_path.lstrip("/")
+    if not relative.startswith(_PACKAGES):
+        return None
+    return relative
+
+
 def is_proxyable_file_url(url: str, files_base_url: str = DEFAULT_FILES_BASE_URL) -> bool:
     """Indica si la URL apunta a un artefacto que el proxy puede reenviar.
 
     Solo se aceptan URLs cuyo origen (esquema, host y puerto) coincide con
     ``files_base_url`` (por defecto ``https://files.pythonhosted.org``) y cuya
-    ruta empieza por ``/packages/``, que es lo único que sirven ``/pypi/packages/...``.
+    ruta bajo esa base empieza por ``/packages/``, que es lo único que sirven
+    ``/pypi/packages/...``.
     """
-    expected = _origin_key(files_base_url)
-    actual = _origin_key(url)
-    if expected is None or actual != expected:
-        return False
-    parts = urlsplit(url)
-    return parts.path.lstrip("/").startswith(_PACKAGES)
+    return _relative_package_path(url, files_base_url) is not None
 
 
 def proxy_file_url(
@@ -65,9 +81,9 @@ def proxy_file_url(
     firewall. Si el archivo trae SHA-256, va en la ruta para que el proxy lo
     verifique al reenviar, y también como fragmento ``#sha256=`` para pip.
     """
-    if not is_proxyable_file_url(file.url, files_base_url):
+    path = _relative_package_path(file.url, files_base_url)
+    if path is None:
         return None
-    path = urlsplit(file.url).path.lstrip("/")
     root = f"{base_url.rstrip('/')}{PREFIX}"
     if not file.sha256:
         return f"{root}/{path}"

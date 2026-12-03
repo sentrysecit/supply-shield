@@ -98,15 +98,21 @@ def test_to_upstream_metadata_ignores_fields_with_unexpected_types() -> None:
 def test_to_upstream_metadata_detects_abbreviated_has_install_script() -> None:
     packument = {
         "name": "abbreviated-bait",
-        "dist-tags": {"latest": "1.0.0"},
+        "dist-tags": {"latest": "2.0.0"},
         "versions": {
             "1.0.0": {
                 "version": "1.0.0",
+            },
+            "2.0.0": {
+                "version": "2.0.0",
                 "hasInstallScript": True,
             },
         },
     }
     metadata = to_upstream_metadata(packument)
+    by_version = {r.version: r for r in metadata.versions}
+    assert by_version["1.0.0"].scripts == {}
+    assert by_version["2.0.0"].scripts == {"install": "hasInstallScript"}
     assert "install" in metadata.scripts
 
 

@@ -64,7 +64,12 @@ def _init_js_project(project_dir: Path) -> None:
     (project_dir / ".npmrc").write_text(_npmrc_content(), encoding="utf-8")
 
 
-def _run_npm_install(project_dir: Path, spec: str) -> subprocess.CompletedProcess[str]:
+def _run_npm_install(
+    project_dir: Path,
+    spec: str,
+    *,
+    extra_args: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
     npm = _require_tool("npm")
     _init_js_project(project_dir)
     cache_dir = project_dir / ".npm-cache"
@@ -77,6 +82,7 @@ def _run_npm_install(project_dir: Path, spec: str) -> subprocess.CompletedProces
             "--prefer-online",
             "--cache",
             str(cache_dir),
+            *extra_args,
             spec,
         ],
         cwd=project_dir,
@@ -87,7 +93,12 @@ def _run_npm_install(project_dir: Path, spec: str) -> subprocess.CompletedProces
     )
 
 
-def _run_pnpm_install(project_dir: Path, spec: str) -> subprocess.CompletedProcess[str]:
+def _run_pnpm_install(
+    project_dir: Path,
+    spec: str,
+    *,
+    extra_args: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
     pnpm = _require_tool("pnpm")
     _init_js_project(project_dir)
     store_dir = project_dir / ".pnpm-store"
@@ -105,6 +116,7 @@ def _run_pnpm_install(project_dir: Path, spec: str) -> subprocess.CompletedProce
             "--ignore-workspace",
             "--store-dir",
             str(store_dir),
+            *extra_args,
             spec,
         ],
         cwd=project_dir,
@@ -120,11 +132,13 @@ def _run_js_install(
     manager: str,
     project_dir: Path,
     spec: str,
+    *,
+    extra_args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     if manager == "npm":
-        return _run_npm_install(project_dir, spec)
+        return _run_npm_install(project_dir, spec, extra_args=extra_args)
     if manager == "pnpm":
-        return _run_pnpm_install(project_dir, spec)
+        return _run_pnpm_install(project_dir, spec, extra_args=extra_args)
     msg = f"Unsupported JS package manager: {manager}"
     raise ValueError(msg)
 
@@ -327,6 +341,38 @@ def test_js_clean_package_installs(
     assert _installed_js_version(tmp_path / manager, "e2e-clean-pkg") == "1.0.0"
 
 
+_JS_BLOCK_SIGNALS = (
+    "403",
+    "etarget",
+    "enotarget",
+    "notarget",
+    "no matching version",
+    "err_pnpm_no_matching_version",
+    "err_pnpm_fetch_403",
+    "blocked",
+)
+
+_PYPI_BLOCK_SIGNALS = (
+    "403",
+    "no matching distribution",
+    "could not find a version",
+    "no solution found",
+    "has no versions",
+    "was not found in the package registry",
+    "blocked",
+)
+
+
+def _js_package_name_from_spec(spec: str) -> str:
+    if spec.startswith("@"):
+        return spec.rsplit("@", 1)[0]
+    return spec.split("@", 1)[0]
+
+
+def _python_module_name_from_spec(spec: str) -> str:
+    return spec.split("==", 1)[0].replace("-", "_")
+
+
 @pytest.mark.parametrize("manager", ["npm", "pnpm"])
 @pytest.mark.parametrize(
     "spec",
@@ -347,14 +393,22 @@ def test_js_bait_packages_are_blocked(
 ) -> None:
     """Cada paquete cebo npm es bloqueado al instalar con npm y pnpm."""
     _ = e2e_stack_ready
-    result = _run_js_install(manager, tmp_path / manager, spec)
+    project_dir = tmp_path / manager
+    result = _run_js_install(manager, project_dir, spec, extra_args=("--ignore-scripts",))
     combined = f"{result.stderr}\n{result.stdout}"
+    lowered = combined.lower()
     assert result.returncode != 0, (
         f"Expected {manager} to block {spec}, but install succeeded:\n{result.stdout}"
     )
-    assert "unexpected argument" not in combined.lower(), (
+    assert "unexpected argument" not in lowered, (
         f"{manager} failed due to CLI usage error instead of proxy block:\n{combined}"
     )
+    assert any(signal in lowered for signal in _JS_BLOCK_SIGNALS), (
+        f"Expected proxy block/filtered-version signal from {manager} for {spec}:\n{combined}"
+    )
+    package_name = _js_package_name_from_spec(spec)
+    pkg_json = project_dir / "node_modules" / Path(*package_name.split("/")) / "package.json"
+    assert not pkg_json.exists(), f"{spec} should not have been installed at {pkg_json}"
 
 
 @pytest.mark.parametrize("manager", ["npm", "pnpm"])
@@ -472,9 +526,17 @@ def test_pypi_bait_packages_are_blocked(
         if manager == "pip"
         else _run_uv_install(work_dir, spec)
     )
+    combined = f"{result.stderr}\n{result.stdout}"
+    lowered = combined.lower()
     assert result.returncode != 0, (
         f"Expected {manager} to block {spec}, but install succeeded:\n{result.stdout}"
     )
+    assert any(signal in lowered for signal in _PYPI_BLOCK_SIGNALS), (
+        f"Expected proxy block/filtered-version signal from {manager} for {spec}:\n{combined}"
+    )
+    module_name = _python_module_name_from_spec(spec)
+    installed = list(work_dir.glob(f"**/site-packages/{module_name}/__init__.py"))
+    assert not installed, f"{spec} should not have been installed: {installed}"
 
 
 @pytest.mark.parametrize("manager", ["pip", "uv"])
