@@ -7,7 +7,9 @@ import httpx
 import pytest
 import respx
 
-from supply_shield.proxy.npm.packument import packument_url, validate_package_name
+from supply_shield.core.enums import Ecosystem
+from supply_shield.proxy.npm.packument import packument_url
+from supply_shield.proxy.validation import validate_package_name
 
 NpmClientFactory = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
 
@@ -29,7 +31,7 @@ NpmClientFactory = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
     ],
 )
 def test_validate_package_name_accepts_npm_names(name: str) -> None:
-    validate_package_name(name)
+    validate_package_name(Ecosystem.NPM, name)
 
 
 @pytest.mark.parametrize(
@@ -60,7 +62,7 @@ def test_validate_package_name_accepts_npm_names(name: str) -> None:
 )
 def test_validate_package_name_rejects_anything_else(name: str) -> None:
     with pytest.raises(ValueError, match="invalid npm package name"):
-        validate_package_name(name)
+        validate_package_name(Ecosystem.NPM, name)
 
 
 def test_packument_url_percent_encodes_the_name() -> None:

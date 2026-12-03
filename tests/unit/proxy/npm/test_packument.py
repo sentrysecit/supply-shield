@@ -261,16 +261,16 @@ async def test_get_packument_uses_configured_npm_registry_url(
             "1.0.0": {
                 "version": "1.0.0",
                 "dist": {
-                    "tarball": "http://verdaccio:4873/local-pkg/-/local-pkg-1.0.0.tgz",
+                    "tarball": "http://verdaccio/local-pkg/-/local-pkg-1.0.0.tgz",
                     "integrity": "sha512-abc",
                 },
             }
         },
         "dist-tags": {"latest": "1.0.0"},
     }
-    route = respx.get("http://verdaccio:4873/local-pkg").respond(200, json=local_packument)
+    route = respx.get("http://verdaccio/local-pkg").respond(200, json=local_packument)
     settings = make_settings(
-        npm_registry_url="http://verdaccio:4873",
+        npm_registry_url="http://verdaccio",
         upstream_hosts=("verdaccio",),
     )
     async with npm_client(settings) as client:

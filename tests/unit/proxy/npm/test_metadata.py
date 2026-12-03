@@ -108,3 +108,9 @@ def test_to_upstream_metadata_detects_abbreviated_has_install_script() -> None:
     }
     metadata = to_upstream_metadata(packument)
     assert "install" in metadata.scripts
+
+
+def test_requested_name_wins_over_the_upstream_name() -> None:
+    """Un packument sin ``name`` (o con otro) no rompe ni cambia el paquete evaluado."""
+    assert to_upstream_metadata({"versions": {}}, "express").package.name == "express"
+    assert to_upstream_metadata({"name": "lodash"}, "express").package.name == "express"

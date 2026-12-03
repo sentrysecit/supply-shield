@@ -3,8 +3,8 @@
 Con ``index-url`` apuntando a ``<proxy>/pypi/simple``, pip y uv piden el índice en
 ``/pypi/simple/<nombre>/`` (HTML o JSON según ``Accept``) y descargan los artefactos
 por las rutas reescritas ``/pypi/packages/...``. Todas las rutas exigen el token de
-proyecto (ADR 0006). Sin barra final, Starlette redirige a la forma canónica
-(``redirect_slashes``), así que aquí no se construye ninguna URL de redirección.
+proyecto (ADR 0006). Sin barra final el índice se sirve igual, sin redirigir: no
+hay ``Location`` que se pueda armar con datos del cliente (D1-4).
 Antes de responder, cada versión pasa por la política (D1-3): las bloqueadas
 salen del índice y el archivo directo responde 403.
 """
@@ -15,15 +15,16 @@ from typing import Annotated
 import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.convertors import Convertor, register_url_convertor
 
 from supply_shield.api.auth import get_request_context
 from supply_shield.core.enums import DecisionAction, Ecosystem
 from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.request_context import RequestContext
 from supply_shield.core.upstream_metadata import UpstreamMetadata
-from supply_shield.proxy.download import open_upstream_download
+from supply_shield.metrics import record_rejection
+from supply_shield.proxy.download import open_upstream_download, verified_response
 from supply_shield.proxy.enforcement import (
     DECISION_HEADER,
     EnforcementTarget,
@@ -50,6 +51,26 @@ from supply_shield.proxy.upstream import (
     UpstreamRequestError,
     UpstreamTooLargeError,
 )
+from supply_shield.proxy.validation import validate_artifact_path, validate_package_name
+
+
+class _AnyPathConvertor(Convertor[str]):
+    """Como ``path`` pero también captura saltos de línea.
+
+    Con ``.*`` una ruta con ``%0A`` no casaría (404) o perdería el salto final sin
+    avisar; así llega entera a ``validate_artifact_path``, que la rechaza con 400.
+    """
+
+    regex = r"[\s\S]*"
+
+    def convert(self, value: str) -> str:
+        return value
+
+    def to_string(self, value: str) -> str:
+        return value
+
+
+register_url_convertor("anypath", _AnyPathConvertor())
 
 router = APIRouter(prefix="/pypi", tags=["pypi"])
 _log = structlog.get_logger(__name__)
@@ -82,6 +103,8 @@ RegistryDep = Annotated[PyPIRegistry, Depends(get_pypi_registry)]
 
 def _http_error(error: Exception, event: str, **fields: str) -> HTTPException:
     """Registra un error del upstream y lo traduce a su respuesta HTTP."""
+    if isinstance(error, UpstreamHostError):
+        record_rejection("ssrf", ecosystem="pypi", project=fields.get("project"))
     for error_type, status_code, message in _UPSTREAM_ERRORS:
         if isinstance(error, error_type):
             _log.warning(event, reason=type(error).__name__, status=status_code, **fields)
@@ -90,6 +113,7 @@ def _http_error(error: Exception, event: str, **fields: str) -> HTTPException:
 
 
 @router.get("/simple/{project}/")
+@router.get("/simple/{project}")
 async def simple_index(
     request: Request,
     project: str,
@@ -101,21 +125,26 @@ async def simple_index(
     Un nombre que no cumple la PEP 503 responde 404, como un proyecto inexistente,
     sin consultar el upstream.
     """
+    try:
+        validate_package_name(Ecosystem.PYPI, project)
+    except ValueError as error:
+        record_rejection("invalid_name", value=project, ecosystem="pypi", project=context.project)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="invalid package name",
+        ) from error
     _log.info("pypi.index.request", package=project, project=context.project)
     try:
         parsed = await registry.fetch_index(project)
-    except InvalidProjectNameError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"invalid package name {project!r}",
-        ) from error
     except ProjectNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"package {project!r} not found upstream",
         ) from error
     except _HANDLED_ERRORS as error:
-        raise _http_error(error, "pypi.index.upstream_error", package=project) from error
+        raise _http_error(
+            error, "pypi.index.upstream_error", package=project, project=context.project
+        ) from error
     fetched = await _optional_metadata(registry, parsed.name)
     metadata = fetched if fetched is not None else metadata_from_simple(parsed)
     names = list(
@@ -174,8 +203,13 @@ async def _serve_file(
     La metadata PEP 658 (``.metadata``) no se verifica con el hash del archivo:
     es otro contenido y el cliente la comprueba con el hash de ``data-core-metadata``.
     """
-    if ".." in path.split("/"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid file path")
+    try:
+        validate_artifact_path(path)
+    except ValueError as error:
+        record_rejection("path_traversal", value=path, ecosystem="pypi", project=context.project)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid file path"
+        ) from error
     parsed = parsed_distribution(path)
     if parsed is None:
         raise HTTPException(
@@ -207,18 +241,13 @@ async def _serve_file(
             algorithm="sha256",
         )
     except _HANDLED_ERRORS as error:
-        raise _http_error(error, "pypi.file.upstream_error", path=path) from error
-    # Sin Content-Length a propósito: cortar el stream cuando el hash no coincide deja
-    # al cliente con un cuerpo incompleto que rechaza.
-    return StreamingResponse(
-        download.iter_verified(),
-        media_type="application/octet-stream",
-        background=BackgroundTask(download.aclose),
-        headers={DECISION_HEADER: action.value},
-    )
+        raise _http_error(
+            error, "pypi.file.upstream_error", path=path, project=context.project
+        ) from error
+    return verified_response(download, headers={DECISION_HEADER: action.value})
 
 
-@router.get("/packages/sha256/{digest}/{path:path}")
+@router.get("/packages/sha256/{digest}/{path:anypath}")
 async def download_verified(
     request: Request, digest: str, path: str, registry: RegistryDep, context: AuthDep
 ) -> Response:
@@ -231,7 +260,7 @@ async def download_verified(
     return await _serve_file(request, registry, path, digest, context)
 
 
-@router.get("/packages/{path:path}")
+@router.get("/packages/{path:anypath}")
 async def download_artifact(
     request: Request, path: str, registry: RegistryDep, context: AuthDep
 ) -> Response:

@@ -11,15 +11,16 @@ from typing import Annotated, Any
 import httpx
 import structlog
 from fastapi import APIRouter, Depends, Request, Response, status
-from fastapi.responses import JSONResponse, StreamingResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import JSONResponse
 
 from supply_shield.api.auth import get_request_context
 from supply_shield.config import Settings, get_settings
 from supply_shield.core.enums import DecisionAction, Ecosystem
 from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.request_context import RequestContext
+from supply_shield.metrics import record_rejection
 from supply_shield.proxy.dependencies import get_upstream_client
+from supply_shield.proxy.download import verified_response
 from supply_shield.proxy.enforcement import (
     DECISION_HEADER,
     EnforcementTarget,
@@ -36,7 +37,6 @@ from supply_shield.proxy.npm.packument import (
     parse_packument,
     rewrite_tarballs,
     to_upstream_metadata,
-    validate_package_name,
     versions_of,
 )
 from supply_shield.proxy.npm.tarball import TarballNotFoundError, open_tarball, resolve_tarball
@@ -45,6 +45,7 @@ from supply_shield.proxy.upstream import (
     UpstreamRequestError,
     UpstreamTooLargeError,
 )
+from supply_shield.proxy.validation import validate_package_name, validate_tarball_filename
 
 router = APIRouter(prefix="/npm", tags=["npm"])
 _log = structlog.get_logger(__name__)
@@ -87,8 +88,20 @@ def _error(message: str, status_code: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status_code)
 
 
+def _invalid_name(package: str, project: str) -> JSONResponse | None:
+    """Valida el nombre antes de cualquier E/S; devuelve el 400 si no es válido."""
+    try:
+        validate_package_name(Ecosystem.NPM, package)
+    except ValueError:
+        record_rejection("invalid_name", value=package, ecosystem="npm", project=project)
+        return _error("invalid package name", status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 def _upstream_error(error: Exception, event: str, **fields: Any) -> JSONResponse:
     """Registra un error del upstream y lo traduce a su respuesta HTTP."""
+    if isinstance(error, UpstreamHostError):
+        record_rejection("ssrf", ecosystem="npm", project=fields.get("project"))
     for error_type, status_code, message in _UPSTREAM_ERRORS:
         if isinstance(error, error_type):
             _log.warning(event, reason=type(error).__name__, status=status_code, **fields)
@@ -99,11 +112,8 @@ def _upstream_error(error: Exception, event: str, **fields: Any) -> JSONResponse
 async def _serve_packument(package: str, request: Request, proxy: _ProxyRequest) -> Response:
     """Lógica compartida para servir el packument de un paquete (scoped o no)."""
     project = proxy.context.project
-    try:
-        validate_package_name(package)
-    except ValueError:
-        _log.warning("npm.packument.invalid_name", package=package, project=project)
-        return _error("invalid package name", status.HTTP_400_BAD_REQUEST)
+    if (rejected := _invalid_name(package, project)) is not None:
+        return rejected
     accept = request.headers.get("accept")
     _log.info("npm.packument.request", package=package, accept=accept, project=project)
     try:
@@ -120,7 +130,9 @@ async def _serve_packument(package: str, request: Request, proxy: _ProxyRequest)
             action = await _apply_npm_policy(request, proxy, package, packument)
             rewrite_tarballs(packument, proxy.settings.proxy_base_url)
     except _HANDLED_ERRORS as error:
-        return _upstream_error(error, "npm.packument.upstream_error", package=package)
+        return _upstream_error(
+            error, "npm.packument.upstream_error", package=package, project=project
+        )
 
     media_type = upstream_response.headers.get("content-type", "application/json")
     if packument is not None:
@@ -171,7 +183,7 @@ async def _apply_npm_policy(
     packument: dict[str, Any],
 ) -> str:
     """Quita las versiones bloqueadas y devuelve la acción más estricta de la respuesta."""
-    metadata = to_upstream_metadata(packument)
+    metadata = to_upstream_metadata(packument, package)
     decisions = await decide_versions(
         request.app,
         proxy.settings,
@@ -199,11 +211,13 @@ async def _serve_tarball(
     del upstream llega al cliente como 403, 404 o 502 y no como un 200 cortado.
     """
     project = proxy.context.project
+    if (rejected := _invalid_name(package, project)) is not None:
+        return rejected
     try:
-        validate_package_name(package)
+        validate_tarball_filename(package, filename)
     except ValueError:
-        _log.warning("npm.tarball.invalid_name", package=package, project=project)
-        return _error("invalid package name", status.HTTP_400_BAD_REQUEST)
+        record_rejection("path_traversal", value=filename, ecosystem="npm", project=project)
+        return _error("invalid tarball filename", status.HTTP_400_BAD_REQUEST)
     _log.info("npm.tarball.request", package=package, filename=filename, project=project)
     try:
         tarball = await resolve_tarball(proxy.client, package, filename, proxy.settings)
@@ -226,18 +240,15 @@ async def _serve_tarball(
         download = await open_tarball(proxy.client, tarball, proxy.settings)
     except _HANDLED_ERRORS as error:
         return _upstream_error(
-            error, "npm.tarball.upstream_error", package=package, filename=filename
+            error,
+            "npm.tarball.upstream_error",
+            package=package,
+            filename=filename,
+            project=project,
         )
     action = DecisionAction.ALLOW if decision is None else decision.action
     _log.info("npm.tarball.streaming", package=package, filename=filename)
-    # Sin Content-Length a propósito: con la respuesta por chunks, cortar el stream
-    # cuando el hash no coincide deja al cliente con un cuerpo incompleto que rechaza.
-    return StreamingResponse(
-        download.iter_verified(),
-        media_type="application/octet-stream",
-        background=BackgroundTask(download.aclose),
-        headers={DECISION_HEADER: action.value},
-    )
+    return verified_response(download, headers={DECISION_HEADER: action.value})
 
 
 @router.get("/{package}/-/{filename}")

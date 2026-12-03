@@ -156,19 +156,19 @@ async def test_fetch_index_uses_custom_registry_url_and_resolves_relative_links(
         '<html><body><a href="../../packages/demo_pkg-1.0.0-py3-none-any.whl#sha256=deadbeef">'
         "demo_pkg-1.0.0-py3-none-any.whl</a></body></html>"
     )
-    respx.get("http://pypiserver:8080/simple/demo-pkg/").respond(
+    respx.get("http://pypiserver/simple/demo-pkg/").respond(
         200,
         text=local_html,
         headers={"content-type": "text/html"},
     )
     settings = _settings(
-        pypi_registry_url="http://pypiserver:8080",
-        pypi_files_base_url="http://pypiserver:8080",
+        pypi_registry_url="http://pypiserver",
+        pypi_files_base_url="http://pypiserver",
         upstream_hosts=("pypiserver",),
     )
     async with build_upstream_client(settings) as client:
         project = await PyPIRegistry(client, settings).fetch_index("demo_pkg")
     assert project.files[0].url == (
-        "http://pypiserver:8080/packages/demo_pkg-1.0.0-py3-none-any.whl#sha256=deadbeef"
+        "http://pypiserver/packages/demo_pkg-1.0.0-py3-none-any.whl#sha256=deadbeef"
     )
     assert project.files[0].sha256 == "deadbeef"

@@ -31,7 +31,7 @@ cp .env.example .env
 uv run uvicorn supply_shield.main:create_app --factory --reload
 ```
 
-La API queda en <http://localhost:8000>; prueba `curl localhost:8000/healthz` o abre <http://localhost:8000/docs>.
+La API queda en <http://localhost:8000>; prueba `curl localhost:8000/healthz` o abre <http://localhost:8000/docs> (solo con `SUPPLY_SHIELD_EXPOSE_DOCS=true`; por defecto, también en `.env.example`, está cerrado).
 
 Con `make`, los pasos 2 y 3 son `make install` y el paso 5 es `make run`.
 
@@ -204,3 +204,4 @@ Un ADR es un Markdown corto que guarda **por qué** se tomó una decisión de di
 ## Licencia
 
 [MIT](LICENSE)
+  

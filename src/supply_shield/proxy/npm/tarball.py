@@ -95,7 +95,9 @@ async def resolve_tarball(
             version=version_key,
             url=tarball_url,
         )
-        return ResolvedTarball(tarball_url, digest, version_key, to_upstream_metadata(packument))
+        return ResolvedTarball(
+            tarball_url, digest, version_key, to_upstream_metadata(packument, package)
+        )
 
     raise TarballNotFoundError(f"no tarball matching {filename} found in {package}")
 
