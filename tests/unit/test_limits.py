@@ -142,6 +142,17 @@ async def _call_raw(headers: list[tuple[bytes, bytes]], body: bytes) -> int:
         [(b"content-length", b"1"), (b"content-length", b"5")],
         [(b"content-length", b"5"), (b"transfer-encoding", b"chunked")],
         [(b"content-length", b"5, 5")],
+        [(b"content-length", b"5"), (b"content-length", b"5")],  # duplicada aunque igual
+        [(b"Content-Length", b"5"), (b"Transfer-Encoding", b"chunked")],  # mayúsculas
+        [(b"transfer-encoding", b"identity"), (b"content-length", b"5")],  # TE atípico
+        [
+            (b"transfer-encoding", b"chunked"),
+            (b"transfer-encoding", b"chunked"),
+            (b"content-length", b"5"),
+        ],
+        [(b"content-length", b" 5")],
+        [(b"content-length", b"+5")],
+        [(b"content-length", "\u0665".encode())],  # dígito no ASCII
     ],
 )
 async def test_ambiguous_length_headers_are_400(headers: list[tuple[bytes, bytes]]) -> None:

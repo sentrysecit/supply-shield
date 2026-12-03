@@ -13,11 +13,20 @@ from hashlib import sha256
 import httpx
 import pytest
 import respx
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
 from starlette.types import Message, Scope
 
 from supply_shield.api.limits import RequestLimitsMiddleware, ResponseStalledError
 from supply_shield.config import Settings
-from supply_shield.proxy.download import open_upstream_download, verified_response
+from supply_shield.proxy.download import (
+    UpstreamTooLargeError,
+    open_upstream_download,
+    verified_response,
+)
 from supply_shield.proxy.upstream import UpstreamRequestError
 
 _URL = "https://files.pythonhosted.org/packages/ab/cd/x-1.0-py3-none-any.whl"
@@ -104,3 +113,85 @@ async def test_stalled_client_releases_the_upstream_connection() -> None:  # aud
         with pytest.raises(ResponseStalledError):
             await wrapped(scope, receive, stalling_send)
         assert download._response.is_closed
+
+
+class _BrokenCloseStream(httpx.AsyncByteStream):
+    """Cuerpo que se lee bien pero cuyo cierre falla."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for _ in range(10):
+            yield _CHUNK
+
+    async def aclose(self) -> None:
+        msg = "connection pool broken"
+        raise RuntimeError(msg)
+
+
+@respx.mock
+async def test_failed_cleanup_does_not_hide_the_abort_reason() -> None:
+    respx.get(_URL).mock(return_value=httpx.Response(200, stream=_BrokenCloseStream()))
+    settings = Settings.model_validate(
+        {"_env_file": None, "upstream_max_retries": 0, "upstream_max_response_bytes": 2}
+    )
+    async with httpx.AsyncClient() as client:
+        download = await open_upstream_download(client, _URL, None, settings, "sha256")
+        with pytest.raises(UpstreamTooLargeError):
+            await _drain(download.iter_verified())
+        await download.aclose()  # cerrar dos veces tampoco lanza
+
+
+@respx.mock
+async def test_response_deadline_mid_stream_closes_upstream_without_a_500() -> None:
+    """Vencido ``response_max_seconds`` con la respuesta empezada, el stream se corta.
+
+    Con la pila completa de Starlette (``ServerErrorMiddleware`` por fuera), el error
+    no se convierte en un segundo ``http.response.start`` con 500: el cliente ve un
+    cuerpo incompleto y la conexión upstream queda cerrada.
+    """
+    respx.get(_URL).mock(return_value=httpx.Response(200, stream=_DrippingStream(0.01, 1000)))
+    async with httpx.AsyncClient() as client:
+        download = await open_upstream_download(client, _URL, None, _settings(3600), "sha256")
+
+        async def artifact(_: Request) -> Response:
+            return verified_response(download)
+
+        app = Starlette(
+            routes=[Route("/", artifact)],
+            middleware=[
+                Middleware(
+                    RequestLimitsMiddleware,
+                    max_request_bytes=1,
+                    timeout_seconds=10,
+                    write_timeout_seconds=10,
+                    response_max_seconds=0.1,
+                )
+            ],
+        )
+        sent: list[Message] = []
+
+        async def send(message: Message) -> None:
+            sent.append(message)
+
+        async def receive() -> Message:
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        scope: Scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [],
+            "server": ("test", 80),
+        }
+        with pytest.raises(TimeoutError):
+            await app(scope, receive, send)
+    starts = [m for m in sent if m["type"] == "http.response.start"]
+    assert [m["status"] for m in starts] == [200]
+    assert not any(m.get("more_body") is False for m in sent)  # el cuerpo nunca se cierra
+    assert download._response.is_closed

@@ -8,7 +8,10 @@ ecosistemas ni toca el cuerpo de las respuestas.
 - Tiempo: ``timeout_seconds`` vale hasta que empieza la respuesta; al vencer, 504. Una
   respuesta ya empezada dura como mucho ``response_max_seconds``, y cada trozo debe
   aceptarlo el cliente en ``write_timeout_seconds``: un cliente que deja de leer no
-  retiene la conexión upstream. Si vence a mitad, se relanza y el servidor corta.
+  retiene la conexión upstream. Si vence con la respuesta ya empezada, el
+  ``TimeoutError`` se relanza a propósito: ya no se puede enviar otro status, así que
+  ``ServerErrorMiddleware`` no arma un 500, el servidor corta la conexión, el cliente
+  ve un cuerpo incompleto y la respuesta del artefacto cierra el upstream.
 """
 
 import asyncio
@@ -120,6 +123,7 @@ class RequestLimitsMiddleware:
                 await self.app(scope, limited_receive, tracking_send)
         except TimeoutError:
             if started:
+                # Corte del stream, no un error a responder: ver el docstring del módulo.
                 record_rejection("timeout")
                 raise
             if not deadline.expired():

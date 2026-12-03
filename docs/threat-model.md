@@ -44,7 +44,7 @@ flowchart LR
 | TB1 cliente → proxy | Ruta, cabeceras, cuerpo, token | Encabezados de seguridad, límites de tamaño/tiempo, auth, rate limit, validación por lista blanca |
 | TB2 proxy → upstream | URL construida por el proxy; respuesta no confiable | Allowlist de hosts y puerto por defecto, sin redirects, tope de bytes, timeouts, duración máxima de descarga, verificación de hash |
 | TB3 proxy → OSV | Nombre y versión ya validados | URL fija configurada, timeouts, concurrencia acotada |
-| TB4 proxy → Postgres/Redis | Hashes de tokens, excepciones, contadores | Credenciales por configuración, claves sin token |
+| TB4 proxy → Postgres/Redis | Hashes de tokens, excepciones, contadores | Credenciales por configuración, claves sin token; en producción el Redis del rate limit exige `rediss://` con contraseña (`config.py`) |
 | TB5 admin → proxy | Cambios de política y tokens | Token admin con hash pbkdf2 (ADR 0009/0010), separado del de proyecto |
 
 ## Amenazas
@@ -85,7 +85,7 @@ Estado: **M** = mitigada y probada, **A** = riesgo aceptado (ver abajo).
 | T30 | E | Un cliente con token cambia la política o crea excepciones | Desactivar el bloqueo | Solo la API admin, con su propio token | `api/admin/` | S90 | M |
 | T31 | T | Envenenamiento de caché (clave no normalizada) | Decisión de otro paquete servida | Fuera de alcance de D1-4 (caché de D3-x); se audita en el pentest | `cache/keys.py` | — | A |
 | T32 | D | Cliente que se desconecta a mitad de un stream deja la conexión upstream abierta | Pool agotado | `verified_response` cierra el upstream en un `finally`, también si el envío falla | `proxy/download.py::verified_response` | `proxy/test_download_deadline.py::test_stalled_client_releases_the_upstream_connection` | M |
-| T33 | T | Redirección con barra final construida con el `Host` del cliente (`redirect_slashes`) | Redirección abierta sin auth | `redirect_slashes=False`; `/pypi/simple/<nombre>` valida el nombre y redirige con un `Location` relativo (sin host del cliente ni de la config) | `main.py`, `proxy/pypi/router.py::simple_index_redirect` | `pypi/test_pypi_router.py::test_redirect_*` | M |
+| T33 | T | Redirección con barra final construida con el `Host` del cliente (`redirect_slashes`) | Redirección abierta sin auth | `redirect_slashes=False`; `/pypi/simple/<nombre>` sirve el índice ahí mismo (con token), sin redirigir: no existe `Location` | `main.py`, `proxy/pypi/router.py::simple_index` | `pypi/test_pypi_router.py::test_simple_index_without_*` | M |
 | T34 | R | El cliente elige su `X-Request-Id` y puede repetir el de otra petición | Correlación de auditoría confusa | Formato acotado (ADR 0016); el id sirve para correlacionar, no como prueba | `logging.py::bind_request_id` | — | A |
 | T35 | I | `/metrics` abierto: el atacante ve si sus sondeos suman a `rejected_requests_total` | Oráculo de detección | Labels sin proyectos ni paquetes (ADR 0016) | `api/metrics.py` | — | A |
 | T36 | I | Packuments e índices 200 sin `Cache-Control: private` ni `Vary: Authorization` | Caché compartida que sirve la respuesta de otro proyecto | RFC 9111: una caché compartida no reutiliza respuestas a peticiones con `Authorization` | `api/security_headers.py` | — | A |

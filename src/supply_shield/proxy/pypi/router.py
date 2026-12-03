@@ -3,8 +3,8 @@
 Con ``index-url`` apuntando a ``<proxy>/pypi/simple``, pip y uv piden el índice en
 ``/pypi/simple/<nombre>/`` (HTML o JSON según ``Accept``) y descargan los artefactos
 por las rutas reescritas ``/pypi/packages/...``. Todas las rutas exigen el token de
-proyecto (ADR 0006). Sin barra final se redirige a la forma canónica con un
-``Location`` relativo, nunca construido con el ``Host`` del cliente (D1-4).
+proyecto (ADR 0006). Sin barra final el índice se sirve igual, sin redirigir: no
+hay ``Location`` que se pueda armar con datos del cliente (D1-4).
 Antes de responder, cada versión pasa por la política (D1-3): las bloqueadas
 salen del índice y el archivo directo responde 403.
 """
@@ -15,7 +15,7 @@ from typing import Annotated
 import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.convertors import Convertor, register_url_convertor
 
 from supply_shield.api.auth import get_request_context
@@ -113,6 +113,7 @@ def _http_error(error: Exception, event: str, **fields: str) -> HTTPException:
 
 
 @router.get("/simple/{project}/")
+@router.get("/simple/{project}")
 async def simple_index(
     request: Request,
     project: str,
@@ -187,26 +188,6 @@ async def _optional_metadata(registry: PyPIRegistry, name: str) -> UpstreamMetad
     ) as error:
         _log.warning("pypi.metadata.unavailable", package=name, reason=type(error).__name__)
         return None
-
-
-@router.get("/simple/{project}")
-async def simple_index_redirect(project: str) -> RedirectResponse:
-    """Redirige ``/simple/<nombre>`` a su forma canónica con barra final.
-
-    Sin auth, como hacía ``redirect_slashes``; un nombre inválido da 404 y nunca
-    llega al ``Location``.
-    """
-    try:
-        validate_package_name(Ecosystem.PYPI, project)
-    except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="invalid package name"
-        ) from error
-    # Relativa: el cliente la resuelve contra la URL que usó, así que ni el ``Host``
-    # ni el nombre pueden llevarlo a otro sitio (CodeQL py/url-redirection).
-    return RedirectResponse(
-        f"/pypi/simple/{project}/", status_code=status.HTTP_307_TEMPORARY_REDIRECT
-    )
 
 
 async def _serve_file(

@@ -103,3 +103,38 @@ def test_rate_limit_fails_open_by_default() -> None:  # S100: decisión fijada
 @pytest.mark.parametrize("variable", _VARIABLES)
 def test_variables_are_documented_in_env_example(variable: str) -> None:  # S49
     assert f"{variable}=" in _ENV_EXAMPLE.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("url", ["http://redis:6379/0", "redis//localhost", "localhost:6379"])
+def test_redis_url_must_be_a_redis_url(url: str) -> None:
+    with pytest.raises(ValidationError, match="redis_url"):
+        Settings(_env_file=None, redis_url=url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://:secret@redis:6379/0",  # sin TLS
+        "rediss://redis:6379/0",  # sin credenciales
+    ],
+)
+def test_production_redis_rate_limit_requires_tls_and_credentials(url: str) -> None:
+    with pytest.raises(ValidationError, match="rediss"):
+        Settings(
+            _env_file=None, environment="production", rate_limit_backend="redis", redis_url=url
+        )
+
+
+@pytest.mark.parametrize(
+    "url", ["rediss://:secret@redis:6379/0", "rediss://proxy:secret@redis:6379/0"]
+)
+def test_production_redis_rate_limit_with_tls_and_credentials_is_valid(url: str) -> None:
+    settings = Settings(
+        _env_file=None, environment="production", rate_limit_backend="redis", redis_url=url
+    )
+    assert settings.redis_url == url
+
+
+def test_development_and_memory_backend_accept_plain_redis() -> None:
+    assert Settings(_env_file=None, rate_limit_backend="redis").redis_url.startswith("redis://")
+    assert Settings(_env_file=None, environment="production").rate_limit_backend == "memory"

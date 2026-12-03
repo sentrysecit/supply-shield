@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Mapping
 from typing import Literal
 
 import httpx
+import structlog
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
@@ -51,6 +52,7 @@ _REDIRECT_STATUS_LOWER = 300
 _REDIRECT_STATUS_UPPER = 400
 _ERROR_STATUS_LOWER = 400
 _IDENTITY = "identity"
+_log = structlog.get_logger(__name__)
 
 
 class UpstreamIntegrityError(httpx.HTTPError):
@@ -127,7 +129,7 @@ class UpstreamDownload:
                     raise failure
                 yield chunk
         finally:
-            await self._response.aclose()
+            await self.aclose()
         if self._expected_hex is not None and hasher.hexdigest() != self._expected_hex:
             mismatch = UpstreamIntegrityError(
                 f"{self._algorithm.upper()} of {self._url} did not match the expected digest",
@@ -136,8 +138,15 @@ class UpstreamDownload:
             raise mismatch
 
     async def aclose(self) -> None:
-        """Libera la conexión upstream sin leer el resto del cuerpo."""
-        await self._response.aclose()
+        """Libera la conexión upstream sin leer el resto del cuerpo.
+
+        Un fallo al cerrar solo se registra: no debe tapar el error de integridad,
+        de tamaño o de envío que llevó al cierre, ni saltarse la verificación del hash.
+        """
+        try:
+            await self._response.aclose()
+        except Exception as error:  # la limpieza nunca reemplaza al error real
+            _log.warning("upstream.close_failed", url=str(self._url), reason=type(error).__name__)
 
 
 class _VerifiedStreamingResponse(StreamingResponse):

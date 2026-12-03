@@ -176,6 +176,31 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         return self
 
+    @field_validator("redis_url")
+    @classmethod
+    def _require_redis_scheme(cls, value: str) -> str:
+        """Exige una URL ``redis://``, ``rediss://`` (TLS) o ``unix://`` con destino."""
+        parts = urlsplit(value.strip())
+        if parts.scheme not in {"redis", "rediss", "unix"} or not (parts.hostname or parts.path):
+            msg = "redis_url must be a redis://, rediss:// or unix:// URL"
+            raise ValueError(msg)
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _production_redis_is_protected(self) -> Self:
+        """En producción, el Redis compartido del rate limit va con TLS y contraseña.
+
+        Sin ellas, cualquiera en la red podría leer o borrar los contadores y
+        saltarse el límite.
+        """
+        if self.environment != "production" or self.rate_limit_backend != "redis":
+            return self
+        parts = urlsplit(self.redis_url)
+        if parts.scheme != "rediss" or not parts.password:
+            msg = "in production redis_url must use rediss:// and include a password"
+            raise ValueError(msg)
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:
