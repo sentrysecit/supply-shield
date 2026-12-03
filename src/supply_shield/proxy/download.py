@@ -13,7 +13,8 @@ de en un 200 con el cuerpo cortado.
 """
 
 import hashlib
-from collections.abc import AsyncIterator
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Literal
 
 import httpx
@@ -84,13 +85,18 @@ class UpstreamDownload:
         self._algorithm: DigestAlgorithm = algorithm
         self._max_bytes = max_bytes
 
-    async def iter_verified(self) -> AsyncIterator[bytes]:
+    async def iter_verified(
+        self,
+        *,
+        on_verified: Callable[[str], Awaitable[None] | None] | None = None,
+    ) -> AsyncIterator[bytes]:
         """Reenvía los bytes tal como llegan y verifica el digest al terminar.
 
         Los bytes no se decodifican ni se modifican. Si el total pasa el límite de
         tamaño se lanza :class:`UpstreamTooLargeError`, y si el digest no coincide,
         :class:`UpstreamIntegrityError`, para abortar la respuesta en lugar de
-        servirla como artefacto válido.
+        servirla como artefacto válido. Cuando el stream termina íntegro, se invoca
+        ``on_verified`` (si se proporcionó) con ``"<algoritmo>:<hex>"``.
         """
         hasher = hashlib.new(self._algorithm)
         seen = 0
@@ -107,12 +113,17 @@ class UpstreamDownload:
                 yield chunk
         finally:
             await self._response.aclose()
-        if self._expected_hex is not None and hasher.hexdigest() != self._expected_hex:
+        digest = hasher.hexdigest()
+        if self._expected_hex is not None and digest != self._expected_hex:
             mismatch = UpstreamIntegrityError(
                 f"{self._algorithm.upper()} of {self._url} did not match the expected digest",
             )
             record_upstream_error(mismatch, self._url.host)
             raise mismatch
+        if on_verified is not None:
+            result = on_verified(f"{self._algorithm}:{digest}")
+            if inspect.isawaitable(result):
+                await result
 
     async def aclose(self) -> None:
         """Libera la conexión upstream sin leer el resto del cuerpo."""

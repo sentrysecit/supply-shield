@@ -50,6 +50,7 @@ from supply_shield.proxy.upstream import (
     UpstreamRequestError,
     UpstreamTooLargeError,
 )
+from supply_shield.sbom.observed import make_verified_recorder
 
 router = APIRouter(prefix="/pypi", tags=["pypi"])
 _log = structlog.get_logger(__name__)
@@ -193,9 +194,20 @@ async def _serve_file(
     if decision is not None and decision.action is DecisionAction.BLOCK:
         _log.info("pypi.file.blocked", path=path, version=version, project=context.project)
         return blocked_response(PackageRef.of(Ecosystem.PYPI, name, version), decision)
-    if path.endswith(_METADATA_SUFFIX):
+    is_metadata = path.endswith(_METADATA_SUFFIX)
+    if is_metadata:
         expected_sha256 = None
     action = DecisionAction.ALLOW if decision is None else decision.action
+    on_verified = (
+        None
+        if is_metadata
+        else make_verified_recorder(
+            request.app,
+            context,
+            PackageRef.of(Ecosystem.PYPI, name, version),
+            decision,
+        )
+    )
     _log.info("pypi.file.request", path=path, project=context.project)
     try:
         download = await open_upstream_download(
@@ -210,7 +222,7 @@ async def _serve_file(
     # Sin Content-Length a propósito: cortar el stream cuando el hash no coincide deja
     # al cliente con un cuerpo incompleto que rechaza.
     return StreamingResponse(
-        download.iter_verified(),
+        download.iter_verified(on_verified=on_verified),
         media_type="application/octet-stream",
         background=BackgroundTask(download.aclose),
         headers={DECISION_HEADER: action.value},

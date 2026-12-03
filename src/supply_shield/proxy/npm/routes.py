@@ -45,6 +45,7 @@ from supply_shield.proxy.upstream import (
     UpstreamRequestError,
     UpstreamTooLargeError,
 )
+from supply_shield.sbom.observed import make_verified_recorder
 
 router = APIRouter(prefix="/npm", tags=["npm"])
 _log = structlog.get_logger(__name__)
@@ -229,11 +230,17 @@ async def _serve_tarball(
             error, "npm.tarball.upstream_error", package=package, filename=filename
         )
     action = DecisionAction.ALLOW if decision is None else decision.action
+    on_verified = make_verified_recorder(
+        request.app,
+        proxy.context,
+        PackageRef.of(Ecosystem.NPM, package, tarball.version),
+        decision,
+    )
     _log.info("npm.tarball.streaming", package=package, filename=filename)
     # Sin Content-Length a propósito: con la respuesta por chunks, cortar el stream
     # cuando el hash no coincide deja al cliente con un cuerpo incompleto que rechaza.
     return StreamingResponse(
-        download.iter_verified(),
+        download.iter_verified(on_verified=on_verified),
         media_type="application/octet-stream",
         background=BackgroundTask(download.aclose),
         headers={DECISION_HEADER: action.value},
