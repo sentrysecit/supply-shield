@@ -93,3 +93,9 @@ def test_to_upstream_metadata_ignores_fields_with_unexpected_types() -> None:
     assert metadata.package.name == "odd-pkg"
     assert metadata.versions == ()
     assert metadata.maintainers == ()
+
+
+def test_requested_name_wins_over_the_upstream_name() -> None:
+    """Un packument sin ``name`` (o con otro) no rompe ni cambia el paquete evaluado."""
+    assert to_upstream_metadata({"versions": {}}, "express").package.name == "express"
+    assert to_upstream_metadata({"name": "lodash"}, "express").package.name == "express"

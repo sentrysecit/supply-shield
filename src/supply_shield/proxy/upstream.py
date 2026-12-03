@@ -44,9 +44,10 @@ class UpstreamTooLargeError(httpx.HTTPError):
 def validate_upstream_url(url: str | httpx.URL, allowed_hosts: tuple[str, ...]) -> httpx.URL:
     """Parsea ``url`` y la valida contra la allowlist upstream.
 
-    Solo se aceptan URLs HTTP(S) sin credenciales cuyo host esté en
-    ``allowed_hosts``. Cualquier otro caso lanza :class:`UpstreamHostError` para
-    que el llamador nunca abra una conexión a un destino no previsto.
+    Solo se aceptan URLs HTTP(S) sin credenciales, en el puerto por defecto del
+    esquema, cuyo host esté en ``allowed_hosts``. Cualquier otro caso lanza
+    :class:`UpstreamHostError` para que el llamador nunca abra una conexión a un
+    destino no previsto.
     """
     try:
         parsed = httpx.URL(url)
@@ -59,6 +60,9 @@ def validate_upstream_url(url: str | httpx.URL, allowed_hosts: tuple[str, ...]) 
     host = parsed.host
     if host is None or host not in allowed_hosts:
         raise UpstreamHostError(f"host {host!r} is not in the upstream allowlist")
+    # httpx deja ``port`` en None para el puerto por defecto del esquema (80/443).
+    if parsed.port is not None:
+        raise UpstreamHostError(f"port {parsed.port} is not allowed")
     return parsed
 
 

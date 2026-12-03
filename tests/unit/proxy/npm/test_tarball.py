@@ -175,7 +175,7 @@ async def test_get_tarball_404_when_package_missing(client: httpx.AsyncClient) -
 @respx.mock
 async def test_get_tarball_404_when_filename_not_in_packument(client: httpx.AsyncClient) -> None:
     respx.get(PACKUMENT_URL).respond(200, json=PACKUMENT)
-    response = await client.get("/npm/express/-/nonexistent-1.0.0.tgz")
+    response = await client.get("/npm/express/-/express-9.9.9.tgz")
     assert response.status_code == 404
 
 

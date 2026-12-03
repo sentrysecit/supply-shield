@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Tiempo máximo de cada detector al evaluar un paquete. El escaneo lo usa
 # cuando quien llama no pasa otro valor.
 DEFAULT_ANALYZER_TIMEOUT_SECONDS = 15.0
+_MAX_TIMEOUT_SECONDS = 3600
 
 
 class Settings(BaseSettings):
@@ -61,8 +62,12 @@ class Settings(BaseSettings):
     # Límite propio para las wheels y sdists de PyPI, que se reenvían en streaming
     # sin cargarse en memoria: las de torch o CUDA pasan de 512 MiB.
     pypi_max_artifact_bytes: int = Field(default=4_294_967_296, ge=1)  # 4 GiB
-    upstream_connect_timeout_seconds: float = Field(default=10.0, gt=0)
-    upstream_read_timeout_seconds: float = Field(default=30.0, gt=0)
+    upstream_connect_timeout_seconds: float = Field(
+        default=10.0, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
+    upstream_read_timeout_seconds: float = Field(
+        default=30.0, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
     upstream_max_retries: int = Field(default=3, ge=0)
     upstream_backoff_factor: float = Field(default=0.5, gt=0)
     upstream_max_connections: int = Field(default=100, ge=1)
@@ -72,13 +77,43 @@ class Settings(BaseSettings):
     # reescribir las URLs de descarga. La barra final se quita. Ver ADR 0013.
     proxy_base_url: str = "http://localhost:8000"
     osv_base_url: str = "https://api.osv.dev"
-    osv_timeout_seconds: float = Field(default=10.0, gt=0)
+    osv_timeout_seconds: float = Field(
+        default=10.0, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
     osv_max_retries: int = Field(default=2, ge=0)
     osv_backoff_factor: float = Field(default=0.5, gt=0)
     osv_max_concurrency: int = Field(default=8, ge=1)
     # Tiempo máximo de cada detector en una evaluación. Es independiente del
     # timeout de OSV: si un detector se cuelga, los demás siguen.
-    analyzer_timeout_seconds: float = Field(default=DEFAULT_ANALYZER_TIMEOUT_SECONDS, gt=0)
+    analyzer_timeout_seconds: float = Field(
+        default=DEFAULT_ANALYZER_TIMEOUT_SECONDS, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
+
+    # Protección del proxy (D1-4, ADR 0017). Todos los límites rechazan inf/nan y
+    # tienen tope superior: un valor absurdo apagaría el límite sin avisar.
+    max_request_bytes: int = Field(default=10_485_760, ge=1, le=1_073_741_824)  # 10 MiB
+    request_timeout_seconds: float = Field(
+        default=60.0, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
+    # Duración máxima de una descarga upstream entera (el timeout de lectura es por chunk);
+    # también acota cuánto dura cualquier respuesta ya empezada.
+    download_max_seconds: float = Field(default=3600.0, gt=0, le=86_400, allow_inf_nan=False)
+    # Tiempo máximo que puede tardar el cliente en aceptar cada trozo de la respuesta:
+    # un cliente que deja de leer no retiene la conexión upstream.
+    response_write_timeout_seconds: float = Field(
+        default=30.0, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
+    # Peticiones por minuto y proyecto. Debe admitir un ``npm ci`` con miles de paquetes.
+    rate_limit_per_minute: int = Field(default=10_000, ge=1, le=1_000_000)
+    rate_limit_fail_open: bool = True
+    # Si el almacén del rate limit no responde en este tiempo, se aplica ``fail_open``.
+    rate_limit_store_timeout_seconds: float = Field(
+        default=0.25, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
+    # ``memory`` limita por proceso; con varias réplicas usa ``redis``.
+    rate_limit_backend: Literal["memory", "redis"] = "memory"
+    # /docs, /redoc y /openapi.json solo se montan si se pide (cerrados en producción).
+    expose_docs: bool = False
 
     # Heuristic risk rules. Thresholds live here so they can be changed without
     # touching the rule implementations.
@@ -138,6 +173,31 @@ class Settings(BaseSettings):
         )
         if list(thresholds) != sorted(thresholds):
             msg = "typosquatting thresholds must satisfy report <= medium <= high <= critical"
+            raise ValueError(msg)
+        return self
+
+    @field_validator("redis_url")
+    @classmethod
+    def _require_redis_scheme(cls, value: str) -> str:
+        """Exige una URL ``redis://``, ``rediss://`` (TLS) o ``unix://`` con destino."""
+        parts = urlsplit(value.strip())
+        if parts.scheme not in {"redis", "rediss", "unix"} or not (parts.hostname or parts.path):
+            msg = "redis_url must be a redis://, rediss:// or unix:// URL"
+            raise ValueError(msg)
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _production_redis_is_protected(self) -> Self:
+        """En producción, el Redis compartido del rate limit va con TLS y contraseña.
+
+        Sin ellas, cualquiera en la red podría leer o borrar los contadores y
+        saltarse el límite.
+        """
+        if self.environment != "production" or self.rate_limit_backend != "redis":
+            return self
+        parts = urlsplit(self.redis_url)
+        if parts.scheme != "rediss" or not parts.password:
+            msg = "in production redis_url must use rediss:// and include a password"
             raise ValueError(msg)
         return self
 

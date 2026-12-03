@@ -9,7 +9,6 @@ import httpx
 
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, UpstreamMetadata
-from supply_shield.core.naming import normalize_package_name
 from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.pypi.metadata import parse_pypi_metadata
 from supply_shield.proxy.pypi.models import SimpleProject
@@ -19,6 +18,7 @@ from supply_shield.proxy.pypi.parse import (
     parse_simple_versions,
 )
 from supply_shield.proxy.upstream import UpstreamRequestError, upstream_get
+from supply_shield.proxy.validation import validate_package_name
 
 PYPI_SIMPLE_BASE = "https://pypi.org/simple"
 PYPI_JSON_BASE = "https://pypi.org/pypi"
@@ -40,9 +40,24 @@ class InvalidProjectNameError(ValueError):
 def _normalize(name: str) -> str:
     """Normaliza ``name`` (PEP 503) o lanza :class:`InvalidProjectNameError`."""
     try:
-        return normalize_package_name(Ecosystem.PYPI, name)
+        return validate_package_name(Ecosystem.PYPI, name)
     except ValueError as error:
         raise InvalidProjectNameError(name) from error
+
+
+def _json_object(response: httpx.Response, url: str) -> dict[str, object]:
+    """Cuerpo JSON del upstream como objeto, o :class:`UpstreamRequestError` (502).
+
+    Un JSON inválido, que no es un objeto o anidado sin fin (``RecursionError``) no
+    debe convertirse en un 500.
+    """
+    try:
+        payload: object = response.json()
+    except (ValueError, RecursionError) as error:
+        raise UpstreamRequestError(f"upstream {url} sent invalid JSON") from error
+    if not isinstance(payload, dict):
+        raise UpstreamRequestError(f"upstream {url} did not send a JSON object")
+    return payload
 
 
 class PyPIRegistry:
@@ -99,13 +114,13 @@ class PyPIRegistry:
         url = f"{PYPI_JSON_BASE}/{normalized}/json"
         response = await upstream_get(self._client, url, self._settings)
         self._raise_for_status(response, url)
-        return parse_pypi_metadata(normalized, response.json())
+        return parse_pypi_metadata(normalized, _json_object(response, url))
 
     @staticmethod
     def _parse_index(name: str, response: httpx.Response) -> SimpleProject:
         content_type = response.headers.get("content-type", "")
         if "json" in content_type.lower():
-            payload: object = response.json()
+            payload = _json_object(response, str(response.url))
             return SimpleProject(
                 name=name,
                 files=parse_simple_json(payload),
