@@ -93,3 +93,18 @@ def test_to_upstream_metadata_ignores_fields_with_unexpected_types() -> None:
     assert metadata.package.name == "odd-pkg"
     assert metadata.versions == ()
     assert metadata.maintainers == ()
+
+
+def test_to_upstream_metadata_detects_abbreviated_has_install_script() -> None:
+    packument = {
+        "name": "abbreviated-bait",
+        "dist-tags": {"latest": "1.0.0"},
+        "versions": {
+            "1.0.0": {
+                "version": "1.0.0",
+                "hasInstallScript": True,
+            },
+        },
+    }
+    metadata = to_upstream_metadata(packument)
+    assert "install" in metadata.scripts

@@ -135,13 +135,14 @@ async def simple_index(
     visible = without_blocked_releases(parsed, blocked)
     headers = {DECISION_HEADER: strictest_action(decisions.values()).value}
     base_url = registry.settings.proxy_base_url
+    files_base_url = registry.settings.pypi_files_base_url
     if choose_index_format(request.headers.get("accept")) is IndexFormat.JSON:
         return JSONResponse(
-            render_json(visible, base_url),
+            render_json(visible, base_url, files_base_url),
             media_type=JSON_MEDIA_TYPE,
             headers=headers,
         )
-    return HTMLResponse(render_html(visible, base_url), headers=headers)
+    return HTMLResponse(render_html(visible, base_url, files_base_url), headers=headers)
 
 
 async def _optional_metadata(registry: PyPIRegistry, name: str) -> UpstreamMetadata | None:
@@ -200,7 +201,7 @@ async def _serve_file(
     try:
         download = await open_upstream_download(
             registry.client,
-            upstream_file_url(f"packages/{path}"),
+            upstream_file_url(f"packages/{path}", registry.settings.pypi_files_base_url),
             expected_sha256,
             registry.artifact_settings,
             algorithm="sha256",

@@ -9,7 +9,7 @@ lista de versiones de la PEP 700 solo existen en el JSON.
 """
 
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from supply_shield.proxy.pypi.models import DistributionFile
 
@@ -65,12 +65,17 @@ class _AnchorCollector(HTMLParser):
             self.anchors.append(dict(attrs))
 
 
-def _file_from_anchor(attrs: dict[str, str | None]) -> DistributionFile | None:
+def _file_from_anchor(
+    attrs: dict[str, str | None],
+    *,
+    base_url: str | None = None,
+) -> DistributionFile | None:
     """Construye un ``DistributionFile`` a partir de los atributos de un enlace."""
     href = attrs.get("href")
     if not href:
         return None
-    parts = urlsplit(href)
+    resolved = urljoin(base_url, href) if base_url is not None else href
+    parts = urlsplit(resolved)
     filename = unquote(parts.path.rsplit("/", 1)[-1])
     sha256 = None
     for key, value in parse_qsl(parts.fragment):
@@ -81,7 +86,7 @@ def _file_from_anchor(attrs: dict[str, str | None]) -> DistributionFile | None:
     yanked, yanked_reason = _yanked(attrs.get("data-yanked"))
     return DistributionFile(
         filename=filename,
-        url=href,
+        url=resolved,
         sha256=sha256,
         requires_python=attrs.get("data-requires-python"),
         yanked=yanked,
@@ -91,11 +96,11 @@ def _file_from_anchor(attrs: dict[str, str | None]) -> DistributionFile | None:
     )
 
 
-def parse_simple_html(text: str) -> tuple[DistributionFile, ...]:
+def parse_simple_html(text: str, *, base_url: str | None = None) -> tuple[DistributionFile, ...]:
     """Convierte el índice simple HTML (PEP 503) en la lista de archivos."""
     collector = _AnchorCollector()
     collector.feed(text)
-    files = (_file_from_anchor(attrs) for attrs in collector.anchors)
+    files = (_file_from_anchor(attrs, base_url=base_url) for attrs in collector.anchors)
     return tuple(file for file in files if file is not None)
 
 
@@ -106,7 +111,9 @@ def _size(value: object) -> int | None:
     return None
 
 
-def parse_simple_json(payload: object) -> tuple[DistributionFile, ...]:
+def parse_simple_json(
+    payload: object, *, base_url: str | None = None
+) -> tuple[DistributionFile, ...]:
     """Convierte el índice simple JSON (PEP 691) en la lista de archivos."""
     raw_files = _as_dict(payload).get("files")
     if not isinstance(raw_files, list):
@@ -118,6 +125,7 @@ def parse_simple_json(payload: object) -> tuple[DistributionFile, ...]:
         url = record.get("url")
         if not isinstance(filename, str) or not isinstance(url, str):
             continue
+        resolved = urljoin(base_url, url) if base_url is not None else url
         sha256 = _as_dict(record.get("hashes")).get("sha256")
         core_metadata, metadata_sha256 = _core_metadata(record.get("core-metadata"))
         yanked, yanked_reason = _yanked(record.get("yanked"))
@@ -126,7 +134,7 @@ def parse_simple_json(payload: object) -> tuple[DistributionFile, ...]:
         files.append(
             DistributionFile(
                 filename=filename,
-                url=url,
+                url=resolved,
                 sha256=sha256 if isinstance(sha256, str) else None,
                 requires_python=requires_python if isinstance(requires_python, str) else None,
                 yanked=yanked,

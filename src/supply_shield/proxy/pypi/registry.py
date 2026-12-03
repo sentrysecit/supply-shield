@@ -82,12 +82,12 @@ class PyPIRegistry:
         no es válido, y :class:`ProjectNotFoundError` si el upstream no lo conoce.
         """
         normalized = _normalize(name)
-        url = f"{PYPI_SIMPLE_BASE}/{normalized}/"
+        url = f"{self._settings.pypi_registry_url}/simple/{normalized}/"
         response = await upstream_get(
             self._client, url, self._settings, headers={"Accept": _SIMPLE_ACCEPT}
         )
         self._raise_for_status(response, url)
-        return self._parse_index(normalized, response)
+        return self._parse_index(normalized, response, base_url=url)
 
     async def fetch_metadata(self, name: str) -> UpstreamMetadata:
         """Descarga la JSON API de PyPI y la convierte en ``UpstreamMetadata``.
@@ -96,22 +96,22 @@ class PyPIRegistry:
         no es válido.
         """
         normalized = _normalize(name)
-        url = f"{PYPI_JSON_BASE}/{normalized}/json"
+        url = f"{self._settings.pypi_registry_url}/pypi/{normalized}/json"
         response = await upstream_get(self._client, url, self._settings)
         self._raise_for_status(response, url)
         return parse_pypi_metadata(normalized, response.json())
 
     @staticmethod
-    def _parse_index(name: str, response: httpx.Response) -> SimpleProject:
+    def _parse_index(name: str, response: httpx.Response, *, base_url: str) -> SimpleProject:
         content_type = response.headers.get("content-type", "")
         if "json" in content_type.lower():
             payload: object = response.json()
             return SimpleProject(
                 name=name,
-                files=parse_simple_json(payload),
+                files=parse_simple_json(payload, base_url=base_url),
                 versions=parse_simple_versions(payload),
             )
-        return SimpleProject(name=name, files=parse_simple_html(response.text))
+        return SimpleProject(name=name, files=parse_simple_html(response.text, base_url=base_url))
 
     @staticmethod
     def _raise_for_status(response: httpx.Response, url: str) -> None:

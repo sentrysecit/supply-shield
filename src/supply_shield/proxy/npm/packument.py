@@ -65,9 +65,9 @@ def validate_package_name(name: str) -> None:
         raise ValueError(f"invalid npm package name {name!r}")
 
 
-def packument_url(package: str) -> str:
+def packument_url(package: str, registry_url: str = _NPM_REGISTRY) -> str:
     """URL del packument de ``package`` en el registro upstream, con el nombre codificado."""
-    return f"{_NPM_REGISTRY}/{quote(package, safe='@/')}"
+    return f"{registry_url.rstrip('/')}/{quote(package, safe='@/')}"
 
 
 def parse_packument(response: httpx.Response) -> dict[str, Any]:
@@ -215,6 +215,14 @@ def to_upstream_metadata(packument: dict[str, Any]) -> UpstreamMetadata:
                 for key, value in raw_scripts.items()
                 if isinstance(key, str) and isinstance(value, str)
             }
+        # Los packuments abreviados (vnd.npm.install-v1+json) omiten ``scripts``
+        # pero incluyen ``hasInstallScript: true`` cuando existe pre/install/postinstall.
+        if (
+            isinstance(latest_info, dict)
+            and latest_info.get("hasInstallScript") is True
+            and not (set(scripts) & {"preinstall", "install", "postinstall"})
+        ):
+            scripts["install"] = "hasInstallScript"
 
     maintainers: list[Maintainer] = []
     raw_maintainers = packument.get("maintainers", [])
@@ -246,4 +254,5 @@ async def fetch_packument(
     ``package`` debe haber pasado :func:`validate_package_name`.
     """
     headers: Mapping[str, str] | None = {"Accept": accept} if accept else None
-    return await upstream_get(client, packument_url(package), settings, headers=headers)
+    url = packument_url(package, settings.npm_registry_url)
+    return await upstream_get(client, url, settings, headers=headers)
