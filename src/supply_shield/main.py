@@ -28,7 +28,9 @@ from supply_shield.api.rate_limit import (
 from supply_shield.api.request_id import RequestIdMiddleware
 from supply_shield.api.security_headers import SecurityHeadersMiddleware
 from supply_shield.cache import MemoryCache
+from supply_shield.cache.artifacts import ArtifactStore
 from supply_shield.cache.observed import ObservedCache
+from supply_shield.cache.redis import RedisCache
 from supply_shield.config import Settings, get_settings
 from supply_shield.core.evaluator import EvaluationGate
 from supply_shield.db import get_session_factory, init_engine
@@ -128,6 +130,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         rate_limit_redis: redis.Redis | None = getattr(app.state, "rate_limit_redis", None)
         if rate_limit_redis is not None:
             await rate_limit_redis.aclose()
+        decision_cache: ObservedCache | None = getattr(app.state, "decision_cache", None)
+        if decision_cache is not None:
+            await decision_cache.close()
 
 
 def _init_analyzers(app: FastAPI, settings: Settings) -> None:
@@ -144,7 +149,12 @@ def _init_analyzers(app: FastAPI, settings: Settings) -> None:
     app.state.osv_client = vulnerability.client
     app.state.analyzers = (app.state.typosquatting_analyzer, vulnerability, malware)
     app.state.dependency_confusion = DependencyConfusionAnalyzer(settings.projects_file)
-    app.state.decision_cache = ObservedCache(MemoryCache.from_settings(settings))
+    if settings.cache_backend == "redis":
+        decision_cache = ObservedCache(RedisCache.from_settings(settings))
+    else:
+        decision_cache = ObservedCache(MemoryCache.from_settings(settings))
+    app.state.decision_cache = decision_cache
+    app.state.artifact_store = ArtifactStore(settings) if settings.artifact_cache_enabled else None
     app.state.evaluation_gate = EvaluationGate()
     app.state.analyzer_timeout_seconds = settings.analyzer_timeout_seconds
 
