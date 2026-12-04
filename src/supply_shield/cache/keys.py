@@ -21,12 +21,12 @@ def decision_cache_key(
     package: PackageRef,
     project: str,
     *,
-    revision: int | None = None,
+    revision: int | str | None = None,
 ) -> str:
     """Clave de la decisión de política de una versión de paquete en un proyecto.
 
-    ``revision`` es la de ``PolicyHolder``. Sin ella, una excepción nueva
-    reutilizaría la decisión cacheada.
+    ``revision`` es la revisión (int) o el fingerprint (str) de ``PolicyHolder``.
+    Sin ella, una excepción nueva reutilizaría la decisión cacheada.
     """
     key = f"decision:{project}:{package.identity}:{_version_part(package)}"
     if revision is None:

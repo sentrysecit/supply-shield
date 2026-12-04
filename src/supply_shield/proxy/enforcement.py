@@ -97,7 +97,7 @@ def build_evaluator(
     holder = getattr(state, "policy_holder", None)
     if isinstance(holder, PolicyHolder):
         policy: Policy = holder.current
-        revision = holder.revision
+        revision: int | str = holder.fingerprint
     else:
         policy = Policy()
         revision = 0
