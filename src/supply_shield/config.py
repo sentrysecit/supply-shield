@@ -150,6 +150,20 @@ class Settings(BaseSettings):
     # (política LRU por pareja proyecto/build).
     observed_builds_max_entries: int = Field(default=1024, ge=1)
 
+    # Caché de artefactos en disco (D5-7). Activada, una descarga ya verificada
+    # no se vuelve a bajar; desactivada por defecto.
+    artifact_cache_enabled: bool = False
+    # Bytes totales que puede ocupar la caché de disco; sin evicción: al llegar
+    # al tope, los nuevos artefactos simplemente no se cachean. Por defecto, 2 GiB.
+    artifacts_max_bytes: int = Field(default=2 * 1024**3, ge=1)
+
+    # Backend de la caché de decisiones: "memory" limita cada proceso, "redis"
+    # la comparte entre réplicas usando SUPPLY_SHIELD_REDIS_URL.
+    cache_backend: Literal["memory", "redis"] = "memory"
+    # Socket y connect timeout, en segundos, del cliente de Redis de caché.
+    cache_redis_timeout_seconds: float = Field(default=0.25, gt=0)
+
+
     @field_validator(
         "proxy_base_url",
         "npm_registry_url",
@@ -204,12 +218,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _production_redis_is_protected(self) -> Self:
-        """En producción, el Redis compartido del rate limit va con TLS y contraseña.
+        """En producción, el Redis compartido va con TLS y contraseña.
 
-        Sin ellas, cualquiera en la red podría leer o borrar los contadores y
-        saltarse el límite.
+        Aplica al almacén del rate limit y a la caché de decisiones cuando su
+        backend es redis; sin ellas, cualquiera en la red podría leer o borrar
+        contadores y decisiones, y saltarse los límites.
         """
-        if self.environment != "production" or self.rate_limit_backend != "redis":
+        if self.environment != "production":
+            return self
+        if self.rate_limit_backend != "redis" and self.cache_backend != "redis":
             return self
         parts = urlsplit(self.redis_url)
         if parts.scheme != "rediss" or not parts.password:
