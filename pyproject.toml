@@ -103,6 +103,7 @@ pythonpath = ["scripts", "eval/typosquatting"]
 addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib"]
 markers = [
     "integration: tests that talk to real external services (deselect with -m \"not integration\")",
+    "e2e: tests that require the docker-compose.e2e.yml stack (Verdaccio, pypiserver, mock OSV)",
 ]
 
 [tool.coverage.run]

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Tiempo máximo de cada detector al evaluar un paquete. El escaneo lo usa
@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     # ecosistema; cada adaptador le añade su propio prefijo (p. ej. "/npm/") al
     # reescribir las URLs de descarga. La barra final se quita. Ver ADR 0013.
     proxy_base_url: str = "http://localhost:8000"
+    # URLs base de los registros upstream. Por defecto apuntan a los registros
+    # públicos oficiales; se sobreescriben en entornos locales (p. ej. Verdaccio
+    # y pypiserver en E2E). Cada host debe figurar además en ``upstream_hosts``.
+    npm_registry_url: str = "https://registry.npmjs.org"
+    pypi_registry_url: str = "https://pypi.org"
+    pypi_files_base_url: str = "https://files.pythonhosted.org"
     osv_base_url: str = "https://api.osv.dev"
     osv_timeout_seconds: float = Field(
         default=10.0, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
@@ -140,26 +146,32 @@ class Settings(BaseSettings):
     # Directorio para almacenamiento de artefactos direccionado por hash.
     artifacts_dir: str = Field(default=".artifacts")
 
-    @field_validator("proxy_base_url")
+    @field_validator(
+        "proxy_base_url",
+        "npm_registry_url",
+        "pypi_registry_url",
+        "pypi_files_base_url",
+    )
     @classmethod
-    def _normalize_proxy_base_url(cls, value: str) -> str:
+    def _normalize_origin_url(cls, value: str, info: ValidationInfo) -> str:
         """Exige una URL HTTP(S) absoluta, sin credenciales, query ni fragmento.
 
-        Se quita la barra final: las URLs reescritas se arman como
-        ``{proxy_base_url}/npm/...`` y una doble barra no coincidiría con las rutas.
+        Se quita la barra final: las URLs construidas a partir de estos valores se
+        arman como ``{base}/...`` y una doble barra no coincidiría con las rutas.
         """
+        field_name = info.field_name or "url"
         candidate = value.strip()
         parts = urlsplit(candidate)
         try:
             port = parts.port
         except ValueError as error:
-            msg = "proxy_base_url has an invalid port"
+            msg = f"{field_name} has an invalid port"
             raise ValueError(msg) from error
         if parts.scheme not in {"http", "https"} or not parts.hostname or port == 0:
-            msg = "proxy_base_url must be an absolute http(s) URL, e.g. http://proxy:8000"
+            msg = f"{field_name} must be an absolute http(s) URL, e.g. http://proxy:8000"
             raise ValueError(msg)
         if parts.username or parts.password or parts.query or parts.fragment:
-            msg = "proxy_base_url must not include credentials, a query or a fragment"
+            msg = f"{field_name} must not include credentials, a query or a fragment"
             raise ValueError(msg)
         return candidate.rstrip("/")
 

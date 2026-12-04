@@ -16,6 +16,7 @@ class PackageRelease(BaseModel):
 
     version: str
     published_at: datetime | None = None
+    scripts: dict[str, str] | None = None
 
     @model_validator(mode="before")
     @classmethod
