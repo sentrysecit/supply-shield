@@ -41,15 +41,14 @@ class InstallScriptsAnalyzer:
                         package=package,
                     )
                 ]
-        elif ecosystem == Ecosystem.PYPI:
-            if self.metadata.scripts:
-                return [
-                    Finding(
-                        rule="install_scripts",
-                        severity=Severity.CRITICAL,
-                        source="heuristics",
-                        detail="PyPI package declares install logic",
-                        package=package,
-                    )
-                ]
+        elif ecosystem == Ecosystem.PYPI and self.metadata.scripts:
+            return [
+                Finding(
+                    rule="install_scripts",
+                    severity=Severity.CRITICAL,
+                    source="heuristics",
+                    detail="PyPI package declares install logic",
+                    package=package,
+                )
+            ]
         return []
