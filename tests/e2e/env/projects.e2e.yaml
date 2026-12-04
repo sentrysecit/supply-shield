@@ -1,0 +1,9 @@
+# Proyectos de prueba para el entorno E2E de ataque controlado (D2-3).
+# Token de prueba (solo entorno local aislado): ss_e2e_local_token
+projects:
+  - name: "e2e"
+    token_hash: "pbkdf2_sha256$100000$1129808f7fbfb9e73ab69fada89b3aed$9d890aed169af7635027795a8bb119883ba3cc577eba03215ee767d26e06827c"
+    internal_scopes:
+      - "@empresa"
+    internal_names:
+      - "empresa-internal-sdk"

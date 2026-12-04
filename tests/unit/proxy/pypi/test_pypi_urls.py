@@ -62,3 +62,49 @@ def test_upstream_file_url_rebuilds_from_path() -> None:
         upstream_file_url("/packages/ab/cd/x.whl")
         == "https://files.pythonhosted.org/packages/ab/cd/x.whl"
     )
+
+
+def test_custom_files_base_url_supports_local_registry_and_rejects_mismatches() -> None:
+    local_base = "http://pypiserver:8080"
+    local_file = _file(
+        url="http://pypiserver:8080/packages/demo-1.0-py3-none-any.whl#sha256=abc123",
+        sha256="abc123",
+    )
+    assert is_proxyable_file_url(local_file.url, local_base) is True
+    assert proxy_file_url("http://proxy.test", local_file, local_base) == (
+        "http://proxy.test/pypi/packages/sha256/abc123/demo-1.0-py3-none-any.whl#sha256=abc123"
+    )
+    assert (
+        upstream_file_url("packages/demo-1.0-py3-none-any.whl", local_base)
+        == "http://pypiserver:8080/packages/demo-1.0-py3-none-any.whl"
+    )
+    # Wrong port, credentials, or invalid base URL must still fail closed.
+    assert is_proxyable_file_url("http://pypiserver:9999/packages/demo.whl", local_base) is False
+    assert (
+        is_proxyable_file_url("http://user:pass@pypiserver:8080/packages/demo.whl", local_base)
+        is False
+    )
+    assert is_proxyable_file_url("http://pypiserver:badport/packages/demo.whl", local_base) is False
+
+
+def test_custom_files_base_url_with_path_prefix_round_trips() -> None:
+    prefixed_base = "https://mirror.test/repo"
+    prefixed_file = _file(
+        url="https://mirror.test/repo/packages/ab/cd/demo-1.0-py3-none-any.whl",
+        sha256="abc123",
+    )
+    assert is_proxyable_file_url(prefixed_file.url, prefixed_base) is True
+    assert proxy_file_url("http://proxy.test", prefixed_file, prefixed_base) == (
+        "http://proxy.test/pypi/packages/sha256/abc123/ab/cd/demo-1.0-py3-none-any.whl#sha256=abc123"
+    )
+    assert (
+        upstream_file_url("packages/ab/cd/demo-1.0-py3-none-any.whl", prefixed_base)
+        == "https://mirror.test/repo/packages/ab/cd/demo-1.0-py3-none-any.whl"
+    )
+    assert (
+        is_proxyable_file_url("https://mirror.test/packages/ab/cd/demo.whl", prefixed_base) is False
+    )
+    assert (
+        is_proxyable_file_url("https://mirror.test/repo2/packages/ab/cd/demo.whl", prefixed_base)
+        is False
+    )

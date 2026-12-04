@@ -52,6 +52,7 @@ from supply_shield.proxy.upstream import (
     UpstreamTooLargeError,
 )
 from supply_shield.proxy.validation import validate_artifact_path, validate_package_name
+from supply_shield.sbom.observed import make_verified_recorder
 
 
 class _AnyPathConvertor(Convertor[str]):
@@ -164,13 +165,14 @@ async def simple_index(
     visible = without_blocked_releases(parsed, blocked)
     headers = {DECISION_HEADER: strictest_action(decisions.values()).value}
     base_url = registry.settings.proxy_base_url
+    files_base_url = registry.settings.pypi_files_base_url
     if choose_index_format(request.headers.get("accept")) is IndexFormat.JSON:
         return JSONResponse(
-            render_json(visible, base_url),
+            render_json(visible, base_url, files_base_url),
             media_type=JSON_MEDIA_TYPE,
             headers=headers,
         )
-    return HTMLResponse(render_html(visible, base_url), headers=headers)
+    return HTMLResponse(render_html(visible, base_url, files_base_url), headers=headers)
 
 
 async def _optional_metadata(registry: PyPIRegistry, name: str) -> UpstreamMetadata | None:
@@ -227,14 +229,25 @@ async def _serve_file(
     if decision is not None and decision.action is DecisionAction.BLOCK:
         _log.info("pypi.file.blocked", path=path, version=version, project=context.project)
         return blocked_response(PackageRef.of(Ecosystem.PYPI, name, version), decision)
-    if path.endswith(_METADATA_SUFFIX):
+    is_metadata = path.endswith(_METADATA_SUFFIX)
+    if is_metadata:
         expected_sha256 = None
     action = DecisionAction.ALLOW if decision is None else decision.action
+    on_verified = (
+        None
+        if is_metadata
+        else make_verified_recorder(
+            request.app,
+            context,
+            PackageRef.of(Ecosystem.PYPI, name, version),
+            decision,
+        )
+    )
     _log.info("pypi.file.request", path=path, project=context.project)
     try:
         download = await open_upstream_download(
             registry.client,
-            upstream_file_url(f"packages/{path}"),
+            upstream_file_url(f"packages/{path}", registry.settings.pypi_files_base_url),
             expected_sha256,
             registry.artifact_settings,
             algorithm="sha256",
@@ -243,7 +256,9 @@ async def _serve_file(
         raise _http_error(
             error, "pypi.file.upstream_error", path=path, project=context.project
         ) from error
-    return verified_response(download, headers={DECISION_HEADER: action.value})
+    return verified_response(
+        download, headers={DECISION_HEADER: action.value}, on_verified=on_verified
+    )
 
 
 @router.get("/packages/sha256/{digest}/{path:anypath}")

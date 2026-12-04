@@ -1,0 +1,30 @@
+# Configuración local de Verdaccio para el entorno E2E (D2-3).
+# Sin uplinks: nunca reenvía peticiones ni publica nada en registry.npmjs.org.
+storage: /verdaccio/storage/data
+
+auth:
+  htpasswd:
+    file: /verdaccio/storage/htpasswd
+    max_users: 100
+
+uplinks: {}
+
+packages:
+  '@*/*':
+    access: $all
+    publish: $all
+    unpublish: $all
+  '**':
+    access: $all
+    publish: $all
+    unpublish: $all
+
+server:
+  keepAliveTimeout: 60
+
+listen: 0.0.0.0:80
+
+log:
+  type: stdout
+  format: pretty
+  level: warn
