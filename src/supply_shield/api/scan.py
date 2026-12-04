@@ -163,7 +163,7 @@ async def scan_lockfile(
                 detail=str(error),
             ) from error
         holder = getattr(request.app.state, "policy_holder", None)
-        revision = holder.revision if isinstance(holder, PolicyHolder) else 0
+        revision = holder.fingerprint if isinstance(holder, PolicyHolder) else 0
         cache = getattr(request.app.state, "decision_cache", None)
         gate = getattr(request.app.state, "evaluation_gate", None)
         report = await scan_lockfile_entries(
