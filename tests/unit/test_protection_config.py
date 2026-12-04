@@ -73,11 +73,12 @@ _TIMEOUTS = (
     "upstream_read_timeout_seconds",
     "osv_timeout_seconds",
     "analyzer_timeout_seconds",
+    "cache_redis_timeout_seconds",
 )
 
 
 @pytest.mark.parametrize("field", _TIMEOUTS)
-@pytest.mark.parametrize("value", ["inf", "-inf", "nan", 1e308, "", " "])
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan", 1e308, 1e400, "", " "])
 def test_timeouts_reject_infinite_and_absurd_values(field: str, value: object) -> None:
     with pytest.raises(ValidationError):
         Settings.model_validate({"_env_file": None, field: value})

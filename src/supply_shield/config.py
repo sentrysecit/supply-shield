@@ -157,7 +157,9 @@ class Settings(BaseSettings):
     # la comparte entre réplicas usando SUPPLY_SHIELD_REDIS_URL.
     cache_backend: Literal["memory", "redis"] = "memory"
     # Socket y connect timeout, en segundos, del cliente de Redis de caché.
-    cache_redis_timeout_seconds: float = Field(default=0.25, gt=0)
+    cache_redis_timeout_seconds: float = Field(
+        default=0.25, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
 
     @field_validator(
         "proxy_base_url",
