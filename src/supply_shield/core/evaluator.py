@@ -7,6 +7,7 @@ el evaluador pasa la lista, y un detector nuevo no tiene que tocarlo.
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import structlog
 from pydantic import ValidationError
@@ -19,7 +20,8 @@ from supply_shield.core.finding import Finding
 from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.policy_decision import PolicyDecision
 from supply_shield.core.request_context import RequestContext
-from supply_shield.policy.engine import evaluate
+from supply_shield.metrics import record_decision, record_finding
+from supply_shield.policy.engine import assess, evaluate
 from supply_shield.policy.failure_modes import apply_failures
 from supply_shield.policy.models import Policy
 
@@ -84,13 +86,16 @@ class PackageEvaluator:
         key = decision_cache_key(package, context.project, revision=self._revision)
         cached = await self._cached(key)
         if cached is not None:
+            _audit(package, context, cached, cached=True)
             return cached
         task = await self._start(package, context, key)
         try:
-            return await asyncio.shield(task)
+            decision = await asyncio.shield(task)
         finally:
             if task.done():
                 self._gate.inflight.pop(key, None)
+        _audit(package, context, decision, cached=False)
+        return decision
 
     async def _start(
         self,
@@ -121,6 +126,7 @@ class PackageEvaluator:
         cache = self._cache
         if cache is not None and not decision.degraded:
             await self._store(cache, key, package, decision)
+        self._count(decision, context, failed)
         return decision
 
     async def _run(
@@ -174,6 +180,19 @@ class PackageEvaluator:
                 failed.append(rule)
         return findings, tuple(dict.fromkeys(failed))
 
+    def _count(
+        self,
+        decision: PolicyDecision,
+        context: RequestContext,
+        failed: tuple[str, ...],
+    ) -> None:
+        outcomes = assess(decision.findings, context, self._policy, now=datetime.now(UTC))
+        for outcome in outcomes:
+            record_finding(outcome.finding.rule, outcome.mode.value)
+        for rule in failed:
+            mode = self._policy.rule_for(rule, context.project).on_failure
+            record_finding(rule, mode.value)
+
     async def _cached(self, key: str) -> PolicyDecision | None:
         if self._cache is None:
             return None
@@ -205,3 +224,32 @@ class PackageEvaluator:
             package=package,
             advisory_ids=advisory_ids,
         )
+
+
+def _audit(
+    package: PackageRef,
+    context: RequestContext,
+    decision: PolicyDecision,
+    *,
+    cached: bool,
+) -> None:
+    """Deja constancia de la decisión servida, sin datos de autenticación."""
+    record_decision(decision.action.value)
+    rules = list(dict.fromkeys(finding.rule for finding in decision.findings))
+    advisories = list(
+        dict.fromkeys(
+            advisory_id for finding in decision.findings for advisory_id in finding.advisory_ids
+        )
+    )
+    _logger.info(
+        "audit.decision",
+        project=context.project,
+        build_id=context.build_id,
+        package=package.purl,
+        action=decision.action.value,
+        cached=cached,
+        degraded=decision.degraded,
+        rules=rules,
+        advisories=advisories,
+        reasons=list(decision.reasons),
+    )

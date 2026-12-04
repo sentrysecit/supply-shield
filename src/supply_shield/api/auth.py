@@ -5,6 +5,7 @@ Se aceptan por Bearer o por Basic auth, que es como los envían npm (.npmrc)
 y pip (pip.conf).  El token nunca se registra en logs.
 """
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -17,8 +18,10 @@ import yaml
 from fastapi import Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field, SecretStr
 
+from supply_shield.api.rate_limit import RateLimiter, RateLimitUnavailableError
 from supply_shield.core.model_config import FROZEN
 from supply_shield.core.request_context import RequestContext
+from supply_shield.metrics import record_rejection
 
 _logger = structlog.get_logger(__name__)
 
@@ -30,7 +33,12 @@ _HASH_PARTS = 4
 
 PROJECT_TOKEN_PREFIX = "ssp_"  # nosec B105  # noqa: S105 - prefijo público, no un secreto
 _KEY_ID_BYTES = 8
+# Un token más largo no llega al pbkdf2 (D1-4): hashearlo por proyecto sería un DoS barato.
+_MAX_TOKEN_LENGTH = 4096
 _SECRET_BYTES = 32
+# Verificaciones pbkdf2 simultáneas: acota la CPU que puede gastar un flood de tokens.
+_MAX_CONCURRENT_VERIFICATIONS = 4
+_MAX_CACHED_TOKENS = 1024
 
 
 def hash_token(token: str) -> str:
@@ -144,10 +152,21 @@ class ProjectCatalog(Protocol):
 
 
 class YamlTokenStore:
-    """Almacén de tokens cargado desde un archivo YAML."""
+    """Almacén de tokens cargado desde un archivo YAML.
+
+    pbkdf2 corre en un hilo y con concurrencia acotada para que un flood de tokens
+    inválidos no bloquee el event loop (auditoría D1-4). Los tokens válidos se
+    recuerdan por su HMAC con una clave del proceso: no vuelven a pagar el hash y el
+    token en claro no queda en memoria. Los inválidos no se recuerdan (serían memoria
+    gratis para un atacante). El YAML no cambia mientras corre el proceso, así que la
+    caché no puede quedar desfasada.
+    """
 
     def __init__(self, projects: list[Project]) -> None:
         self._projects = projects
+        self._cache_key = secrets.token_bytes(_HASH_BYTES)
+        self._verified: dict[bytes, str] = {}
+        self._verifications = asyncio.Semaphore(_MAX_CONCURRENT_VERIFICATIONS)
 
     def project_names(self) -> frozenset[str]:
         """Nombres de todos los proyectos del archivo."""
@@ -162,6 +181,19 @@ class YamlTokenStore:
 
     async def verify(self, token: str) -> str | None:
         """Devuelve el nombre del proyecto cuyo token coincide, o ``None``."""
+        key = hmac.new(self._cache_key, token.encode("utf-8"), hashlib.sha256).digest()
+        if (project := self._verified.get(key)) is not None:
+            return project
+        async with self._verifications:
+            project = await asyncio.to_thread(self._verify_sync, token)
+        if project is not None:
+            if len(self._verified) >= _MAX_CACHED_TOKENS:
+                self._verified.clear()
+            self._verified[key] = project
+        return project
+
+    def _verify_sync(self, token: str) -> str | None:
+        """Prueba ``token`` contra el hash de cada proyecto (CPU: corre en un hilo)."""
         for project in self._projects:
             if verify_token(token, project.token_hash):
                 return project.name
@@ -169,21 +201,29 @@ class YamlTokenStore:
 
 
 def _extract_token(authorization: str | None) -> str | None:
-    """Extrae el token de un header ``Authorization`` (Bearer o Basic)."""
-    if not authorization:
+    """Extrae el token de un header ``Authorization`` (Bearer o Basic).
+
+    Un token de más de ``_MAX_TOKEN_LENGTH`` caracteres o con espacios no es válido.
+    """
+    # Basic codifica en base64 (4/3 del tamaño): este tope cubre ambos esquemas.
+    if not authorization or len(authorization) > 2 * _MAX_TOKEN_LENGTH:
         return None
     scheme, _, value = authorization.partition(" ")
     scheme_lower = scheme.lower()
     if not value or scheme_lower not in ("bearer", "basic"):
         return None
     if scheme_lower == "bearer":
-        return value.strip() or None
-    try:
-        decoded = base64.b64decode(value, validate=True).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
+        token = value.strip()
+    else:
+        try:
+            decoded = base64.b64decode(value, validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None
+        _username, separator, password = decoded.partition(":")
+        token = (password if separator else decoded).strip()
+    if not token or len(token) > _MAX_TOKEN_LENGTH or len(token.split()) != 1:
         return None
-    _username, separator, password = decoded.partition(":")
-    return (password if separator else decoded).strip() or None
+    return token
 
 
 def get_token_store(request: Request) -> TokenStore:
@@ -201,8 +241,14 @@ async def get_request_context(
     authorization: Annotated[str | None, Header()] = None,
     x_build_id: Annotated[str | None, Header(alias="X-Build-Id")] = None,
 ) -> RequestContext:
-    """Construye el contexto de la petición a partir del token de proyecto."""
-    token = _extract_token(authorization)
+    """Construye el contexto de la petición a partir del token de proyecto.
+
+    Con el proyecto ya verificado se aplica el rate limit (si la app tiene uno), antes
+    de la lógica de la ruta: una petición que luego dé 400 también gasta cuota.
+    """
+    # Dos ``Authorization`` son ambiguos: cada capa podría leer uno distinto.
+    duplicated = len(request.headers.getlist("authorization")) > 1
+    token = None if duplicated else _extract_token(authorization)
     if token is None:
         _logger.info("auth.missing_token")
         raise HTTPException(
@@ -218,6 +264,7 @@ async def get_request_context(
             detail="Invalid authentication token",
             headers={"WWW-Authenticate": "Bearer, Basic"},
         )
+    await _enforce_rate_limit(request, project)
     user_agent = request.headers.get("user-agent")
     _logger.info("auth.authenticated", project=project)
     return RequestContext(
@@ -225,3 +272,24 @@ async def get_request_context(
         build_id=x_build_id,
         client=user_agent,
     )
+
+
+async def _enforce_rate_limit(request: Request, project: str) -> None:
+    """Cuenta la petición del proyecto; 429 con ``Retry-After`` si pasó el límite."""
+    limiter: object = getattr(request.app.state, "rate_limiter", None)
+    if not isinstance(limiter, RateLimiter):
+        return
+    try:
+        retry_after = await limiter.check(project)
+    except RateLimitUnavailableError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="rate limiter unavailable",
+        ) from error
+    if retry_after is not None:
+        record_rejection("rate_limited", project=project)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="rate limit exceeded",
+            headers={"Retry-After": str(retry_after)},
+        )

@@ -78,7 +78,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run pytest -m integration
+      - run: uv run pytest -m "integration and not e2e"
 
   migrations:
     name: Migrations

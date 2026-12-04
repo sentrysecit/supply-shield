@@ -15,7 +15,7 @@ El índice incluye la metadata PEP 658 (`data-core-metadata`), respeta las versi
 
 El tamaño máximo de un artefacto lo fija `SUPPLY_SHIELD_PYPI_MAX_ARTIFACT_BYTES` (4 GiB por defecto), aparte del límite general de 512 MiB, porque hay wheels más grandes (torch, CUDA).
 
-Todas las rutas exigen el token de proyecto ([ADR 0006](adr/0006-project-auth-tokens.md)) y cuelgan del prefijo `/pypi` ([ADR 0013](adr/0013-proxy-routes-with-per-ecosystem-prefix.md)). Todavía **no aplican bloqueos**: eso es la tarea D1-3.
+Todas las rutas exigen el token de proyecto ([ADR 0006](adr/0006-project-auth-tokens.md)) y cuelgan del prefijo `/pypi` ([ADR 0013](adr/0013-proxy-routes-with-per-ecosystem-prefix.md)). Antes de responder, cada versión pasa por el motor de evaluación. Una versión bloqueada desaparece del índice; si piden su archivo directo, la respuesta es 403 en texto, con la regla, el aviso y cómo pedir una excepción. `warn` se sirve y queda en el log. Todas estas respuestas llevan `X-Supply-Shield-Decision` (`allow`, `warn` o `block`, la acción más estricta de esa respuesta). El archivo, cuando se entrega, sigue siendo el byte a byte del upstream.
 
 ## Configurar un cliente
 
@@ -55,5 +55,4 @@ El parseo, el render y la reescritura de URLs son funciones puras (`parse_simple
 
 ## Pendiente
 
-- D1-3: pedir una decisión al motor de evaluación, quitar del índice las versiones bloqueadas y responder 403 si se pide un archivo bloqueado.
 - D5-7: servir los artefactos desde la caché de disco en lugar de ir siempre al upstream.

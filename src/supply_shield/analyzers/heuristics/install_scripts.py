@@ -15,10 +15,20 @@ class InstallScriptsAnalyzer:
         self.settings = settings
         self.metadata = metadata
 
+    def _npm_scripts_for(self, package: PackageRef) -> dict[str, str]:
+        """Devuelve los scripts de la versión pedida o, si no hay por versión, los del paquete."""
+        if package.version is not None:
+            for release in self.metadata.versions:
+                if release.version == package.version:
+                    if release.scripts is not None:
+                        return release.scripts
+                    break
+        return self.metadata.scripts
+
     async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
         ecosystem = self.metadata.package.ecosystem
         if ecosystem == Ecosystem.NPM:
-            declared = set(self.metadata.scripts.keys()) & _RISKY_SCRIPTS
+            declared = set(self._npm_scripts_for(package).keys()) & _RISKY_SCRIPTS
             if declared:
                 return [
                     Finding(

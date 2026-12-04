@@ -6,12 +6,15 @@ import httpx
 import structlog
 
 from supply_shield.config import Settings
+from supply_shield.core.upstream_metadata import UpstreamMetadata
+from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.download import UpstreamDownload, open_upstream_download
 from supply_shield.proxy.npm.packument import (
     ExpectedDigest,
     expected_digest,
     fetch_packument,
     parse_packument,
+    to_upstream_metadata,
     versions_of,
 )
 from supply_shield.proxy.upstream import UpstreamRequestError
@@ -23,6 +26,7 @@ ABBREVIATED_ACCEPT = "application/vnd.npm.install-v1+json; q=1.0, application/js
 _TARBALL_PATH_SUFFIX = "/-/"
 _OK_STATUS = 200
 _NOT_FOUND_STATUS = 404
+_SERVER_ERROR = 500
 _log = structlog.get_logger(__name__)
 
 
@@ -31,10 +35,12 @@ class TarballNotFoundError(LookupError):
 
 
 class ResolvedTarball(NamedTuple):
-    """URL upstream de un tarball y el digest con el que se verifica."""
+    """URL upstream de un tarball, su digest, la versión y la metadata del paquete."""
 
     url: str
     digest: ExpectedDigest
+    version: str
+    metadata: UpstreamMetadata
 
 
 async def resolve_tarball(
@@ -55,13 +61,19 @@ async def resolve_tarball(
     if response.status_code == _NOT_FOUND_STATUS:
         raise TarballNotFoundError(f"package {package} not found upstream")
     if response.status_code != _OK_STATUS:
-        raise UpstreamRequestError(
+        failure = UpstreamRequestError(
             f"upstream packument for {package} returned {response.status_code}",
         )
+        # Un 5xx ya se contó en upstream_get; aquí quedan los 4xx que no son 404.
+        if response.status_code < _SERVER_ERROR:
+            request = response.request
+            host = request.url.host if request is not None else None
+            record_upstream_error(failure, host)
+        raise failure
 
     packument = parse_packument(response)
     suffix = f"{_TARBALL_PATH_SUFFIX}{filename}"
-    for version in versions_of(packument).values():
+    for version_key, version in versions_of(packument).items():
         dist = version.get("dist") if isinstance(version, dict) else None
         if not isinstance(dist, dict):
             continue
@@ -76,8 +88,16 @@ async def resolve_tarball(
                 filename=filename,
                 algorithm=digest.algorithm,
             )
-        _log.info("npm.tarball.resolved", package=package, filename=filename, url=tarball_url)
-        return ResolvedTarball(tarball_url, digest)
+        _log.info(
+            "npm.tarball.resolved",
+            package=package,
+            filename=filename,
+            version=version_key,
+            url=tarball_url,
+        )
+        return ResolvedTarball(
+            tarball_url, digest, version_key, to_upstream_metadata(packument, package)
+        )
 
     raise TarballNotFoundError(f"no tarball matching {filename} found in {package}")
 

@@ -31,7 +31,7 @@ cp .env.example .env
 uv run uvicorn supply_shield.main:create_app --factory --reload
 ```
 
-La API queda en <http://localhost:8000>; prueba `curl localhost:8000/healthz` o abre <http://localhost:8000/docs>.
+La API queda en <http://localhost:8000>; prueba `curl localhost:8000/healthz` o abre <http://localhost:8000/docs> (solo con `SUPPLY_SHIELD_EXPOSE_DOCS=true`; por defecto, también en `.env.example`, está cerrado).
 
 Con `make`, los pasos 2 y 3 son `make install` y el paso 5 es `make run`.
 
@@ -174,6 +174,7 @@ Toda la configuración se lee de variables de entorno con prefijo `SUPPLY_SHIELD
 - [CONTRIBUTING.md](CONTRIBUTING.md): flujo de trabajo, convenciones de commits y Definition of Done.
 - [docs/architecture.md](docs/architecture.md): arquitectura de alto nivel.
 - [docs/policy.md](docs/policy.md): política de bloqueo, valores por defecto y excepciones.
+- [docs/observability.md](docs/observability.md): id de petición, `/metrics` y el log de auditoría.
 - [docs/admin-api.md](docs/admin-api.md): API de administración (token, excepciones, tokens de proyecto, recarga de la política, decisiones y SBOMs).
 - [docs/typosquatting.md](docs/typosquatting.md): técnicas, puntaje y lista de permitidos del detector de typosquatting.
 - [docs/pypi.md](docs/pypi.md): espejo de PyPI: rutas, configuración de `pip`/`uv` y límites.
@@ -198,7 +199,9 @@ Un ADR es un Markdown corto que guarda **por qué** se tomó una decisión de di
 | [0011](docs/adr/0011-popular-list-newcomer-quarantine.md) | Un nombre nuevo que imita a un paquete popular no entra a la lista popular hasta que se aprueba en la lista de permitidos. |
 | [0012](docs/adr/0012-typosquatting-threshold-measured.md) | El typosquatting sigue bloqueando desde 0,85: medido con 503 typosquats reales de OpenSSF y ~41 000 paquetes legítimos, el F1 es plano entre 0,83 y 0,95, y 0,85 es el que más ataques bloquea dentro de ese rango. |
 | [0015](docs/adr/0015-pypi-simple-proxy.md) | El espejo de PyPI vive bajo `/pypi/`, sirve el índice simple (PEP 503/691) con PEP 658 y *yanked*, reescribe las URLs a `/pypi/packages/sha256/<hash>/…` conservando `#sha256=`, y verifica SHA-256 al reenviar. Exige token de proyecto; el bloqueo llega con D1-3. |
+| [0016](docs/adr/0016-request-ids-metrics-and-audit-log.md) | Cada petición lleva un id, `/metrics` expone latencia y decisiones, y cada decisión deja un log de auditoría sin tokens. |
 
 ## Licencia
 
 [MIT](LICENSE)
+  

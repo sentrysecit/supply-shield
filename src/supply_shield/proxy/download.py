@@ -12,13 +12,19 @@ Así un 404 o un 503 del upstream se puede convertir en un error HTTP propio en 
 de en un 200 con el cuerpo cortado.
 """
 
+import asyncio
 import hashlib
-from collections.abc import AsyncIterator
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Literal
 
 import httpx
+import structlog
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from supply_shield.config import Settings
+from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.upstream import (
     UpstreamHostError,
     UpstreamRequestError,
@@ -33,6 +39,7 @@ __all__ = [
     "UpstreamTooLargeError",
     "open_upstream_download",
     "stream_upstream",
+    "verified_response",
 ]
 
 DigestAlgorithm = Literal["sha512", "sha256", "sha1"]
@@ -46,6 +53,7 @@ _REDIRECT_STATUS_LOWER = 300
 _REDIRECT_STATUS_UPPER = 400
 _ERROR_STATUS_LOWER = 400
 _IDENTITY = "identity"
+_log = structlog.get_logger(__name__)
 
 
 class UpstreamIntegrityError(httpx.HTTPError):
@@ -75,43 +83,123 @@ class UpstreamDownload:
         url: httpx.URL,
         expected_hex: str | None,
         algorithm: DigestAlgorithm,
-        max_bytes: int,
+        settings: Settings,
     ) -> None:
         self._response = response
         self._url = url
         self._expected_hex = expected_hex
         self._algorithm: DigestAlgorithm = algorithm
-        self._max_bytes = max_bytes
+        self._max_bytes = settings.upstream_max_response_bytes
+        self._max_seconds = settings.download_max_seconds
 
-    async def iter_verified(self) -> AsyncIterator[bytes]:
+    async def iter_verified(
+        self,
+        *,
+        on_verified: Callable[[str], Awaitable[None] | None] | None = None,
+    ) -> AsyncIterator[bytes]:
         """Reenvía los bytes tal como llegan y verifica el digest al terminar.
 
         Los bytes no se decodifican ni se modifican. Si el total pasa el límite de
         tamaño se lanza :class:`UpstreamTooLargeError`, y si el digest no coincide,
         :class:`UpstreamIntegrityError`, para abortar la respuesta en lugar de
-        servirla como artefacto válido.
+        servirla como artefacto válido. La descarga entera no puede durar más de
+        ``download_max_seconds``: un upstream que gotea bytes nunca dispara el timeout
+        de lectura (por chunk), así que al vencer se lanza :class:`UpstreamRequestError`.
+        Cuando el stream termina íntegro, se invoca ``on_verified`` (si se proporcionó)
+        con ``"<algoritmo>:<hex>"``.
         """
         hasher = hashlib.new(self._algorithm)
         seen = 0
+        deadline = asyncio.get_running_loop().time() + self._max_seconds
+        chunks = self._response.aiter_raw()
         try:
-            async for chunk in self._response.aiter_raw():
+            while True:
+                try:
+                    # El plazo envuelve solo la lectura, nunca un ``yield`` al cliente.
+                    async with asyncio.timeout_at(deadline):
+                        chunk = await anext(chunks)
+                except StopAsyncIteration:
+                    break
+                except TimeoutError as error:
+                    expired = UpstreamRequestError(
+                        f"upstream {self._url} exceeded the {self._max_seconds}-second deadline",
+                    )
+                    record_upstream_error(expired, self._url.host)
+                    raise expired from error
                 hasher.update(chunk)
                 seen += len(chunk)
                 if seen > self._max_bytes:
-                    raise UpstreamTooLargeError(
+                    failure = UpstreamTooLargeError(
                         f"upstream {self._url} exceeded the {self._max_bytes}-byte limit",
                     )
+                    record_upstream_error(failure, self._url.host)
+                    raise failure
                 yield chunk
         finally:
-            await self._response.aclose()
-        if self._expected_hex is not None and hasher.hexdigest() != self._expected_hex:
-            raise UpstreamIntegrityError(
+            await self.aclose()
+        digest = hasher.hexdigest()
+        if self._expected_hex is not None and digest != self._expected_hex:
+            mismatch = UpstreamIntegrityError(
                 f"{self._algorithm.upper()} of {self._url} did not match the expected digest",
             )
+            record_upstream_error(mismatch, self._url.host)
+            raise mismatch
+        if on_verified is not None:
+            result = on_verified(f"{self._algorithm}:{digest}")
+            if inspect.isawaitable(result):
+                await result
 
     async def aclose(self) -> None:
-        """Libera la conexión upstream sin leer el resto del cuerpo."""
-        await self._response.aclose()
+        """Libera la conexión upstream sin leer el resto del cuerpo.
+
+        Un fallo al cerrar solo se registra: no debe tapar el error de integridad,
+        de tamaño o de envío que llevó al cierre, ni saltarse la verificación del hash.
+        """
+        try:
+            await self._response.aclose()
+        except Exception as error:  # la limpieza nunca reemplaza al error real
+            _log.warning("upstream.close_failed", url=str(self._url), reason=type(error).__name__)
+
+
+class _VerifiedStreamingResponse(StreamingResponse):
+    """Respuesta que libera la conexión upstream aunque el envío se corte a mitad.
+
+    Starlette no cierra el generador si ``send`` falla (cliente que deja de leer,
+    plazo vencido): sin este ``finally`` la conexión upstream quedaría abierta.
+    """
+
+    def __init__(
+        self,
+        download: "UpstreamDownload",
+        headers: Mapping[str, str] | None,
+        on_verified: Callable[[str], Awaitable[None] | None] | None,
+    ) -> None:
+        super().__init__(
+            download.iter_verified(on_verified=on_verified),
+            media_type="application/octet-stream",
+            headers=headers,
+        )
+        self._download = download
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._download.aclose()
+
+
+def verified_response(
+    download: "UpstreamDownload",
+    headers: Mapping[str, str] | None = None,
+    *,
+    on_verified: Callable[[str], Awaitable[None] | None] | None = None,
+) -> StreamingResponse:
+    """Respuesta HTTP que reenvía ``download`` verificado y siempre cierra el upstream.
+
+    Sin ``Content-Length`` a propósito: cortar el stream cuando el hash no coincide
+    deja al cliente con un cuerpo incompleto que rechaza.
+    """
+    return _VerifiedStreamingResponse(download, headers, on_verified)
 
 
 async def open_upstream_download(
@@ -142,13 +230,19 @@ async def open_upstream_download(
     try:
         response = await client.send(request, stream=True)
     except httpx.TransportError as error:
-        raise UpstreamRequestError(f"upstream GET {parsed} failed") from error
+        failure = UpstreamRequestError(f"upstream GET {parsed} failed")
+        record_upstream_error(failure, parsed.host)
+        raise failure from error
     try:
         _check_response(response, parsed, max_bytes)
+    except (UpstreamHostError, UpstreamRequestError, UpstreamTooLargeError) as error:
+        record_upstream_error(error, parsed.host)
+        await response.aclose()
+        raise
     except BaseException:
         await response.aclose()
         raise
-    return UpstreamDownload(response, parsed, expected, algorithm, max_bytes)
+    return UpstreamDownload(response, parsed, expected, algorithm, settings)
 
 
 def _check_response(response: httpx.Response, url: httpx.URL, max_bytes: int) -> None:

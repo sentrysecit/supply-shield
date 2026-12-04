@@ -13,6 +13,7 @@ import httpx
 import structlog
 
 from supply_shield.config import Settings
+from supply_shield.metrics import record_upstream_error
 
 logger = structlog.get_logger(__name__)
 
@@ -43,9 +44,10 @@ class UpstreamTooLargeError(httpx.HTTPError):
 def validate_upstream_url(url: str | httpx.URL, allowed_hosts: tuple[str, ...]) -> httpx.URL:
     """Parsea ``url`` y la valida contra la allowlist upstream.
 
-    Solo se aceptan URLs HTTP(S) sin credenciales cuyo host esté en
-    ``allowed_hosts``. Cualquier otro caso lanza :class:`UpstreamHostError` para
-    que el llamador nunca abra una conexión a un destino no previsto.
+    Solo se aceptan URLs HTTP(S) sin credenciales, en el puerto por defecto del
+    esquema, cuyo host esté en ``allowed_hosts``. Cualquier otro caso lanza
+    :class:`UpstreamHostError` para que el llamador nunca abra una conexión a un
+    destino no previsto.
     """
     try:
         parsed = httpx.URL(url)
@@ -58,6 +60,9 @@ def validate_upstream_url(url: str | httpx.URL, allowed_hosts: tuple[str, ...]) 
     host = parsed.host
     if host is None or host not in allowed_hosts:
         raise UpstreamHostError(f"host {host!r} is not in the upstream allowlist")
+    # httpx deja ``port`` en None para el puerto por defecto del esquema (80/443).
+    if parsed.port is not None:
+        raise UpstreamHostError(f"port {parsed.port} is not allowed")
     return parsed
 
 
@@ -110,23 +115,35 @@ async def upstream_get(
             response = await _get_bounded(
                 client, parsed, settings.upstream_max_response_bytes, headers
             )
+        except UpstreamTooLargeError as error:
+            record_upstream_error(error, parsed.host)
+            raise
         except httpx.TransportError as error:
             if attempt >= max_retries:
-                raise UpstreamRequestError(f"upstream GET {parsed} failed") from error
+                failure = UpstreamRequestError(f"upstream GET {parsed} failed")
+                record_upstream_error(failure, parsed.host)
+                raise failure from error
             await _sleep_and_log(parsed, attempt, settings, reason=type(error).__name__)
             attempt += 1
             continue
 
         if _REDIRECT_STATUS_LOWER <= response.status_code < _REDIRECT_STATUS_UPPER:
-            raise UpstreamHostError(
+            rejected = UpstreamHostError(
                 f"redirect {response.status_code} from {parsed} is not followed",
             )
+            record_upstream_error(rejected, parsed.host)
+            raise rejected
 
         if response.status_code >= _SERVER_ERROR_STATUS_LOWER and attempt < max_retries:
             await _sleep_and_log(parsed, attempt, settings, reason=f"HTTP {response.status_code}")
             attempt += 1
             continue
 
+        if response.status_code >= _SERVER_ERROR_STATUS_LOWER:
+            record_upstream_error(
+                UpstreamRequestError(f"upstream GET {parsed} returned {response.status_code}"),
+                parsed.host,
+            )
         return response
 
 

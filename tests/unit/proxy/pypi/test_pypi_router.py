@@ -11,6 +11,7 @@ import respx
 from supply_shield.config import Settings
 from supply_shield.proxy.download import UpstreamIntegrityError
 from supply_shield.proxy.pypi.accept import JSON_MEDIA_TYPE
+from supply_shield.proxy.pypi.registry import ProjectNotFoundError, PyPIRegistry
 
 PyPIClientFactory = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
 
@@ -33,6 +34,17 @@ SIMPLE_JSON = {
         }
     ],
 }
+
+
+@pytest.fixture(autouse=True)
+def _skip_pypi_json_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """El índice de estas pruebas no necesita la JSON API; un 404 deja seguir sin ella."""
+
+    async def _missing(self: object, name: str) -> None:
+        raise ProjectNotFoundError(name)
+
+    monkeypatch.setattr(PyPIRegistry, "fetch_metadata", _missing)
+
 
 JSON_HEADERS = {"content-type": "application/vnd.pypi.simple.v1+json"}
 HTML_HEADERS = {"content-type": "text/html"}
@@ -71,10 +83,36 @@ async def test_simple_index_serves_html_by_default(client: httpx.AsyncClient) ->
 
 
 @respx.mock
-async def test_simple_index_redirects_to_trailing_slash(client: httpx.AsyncClient) -> None:
-    response = await client.get("/pypi/simple/django", follow_redirects=False)
-    assert response.status_code == 307
-    assert response.headers["location"] == "http://testserver/pypi/simple/django/"
+async def test_simple_index_without_trailing_slash_is_served(client: httpx.AsyncClient) -> None:
+    # Se sirve el índice ahí mismo: sin redirección no hay ``Location`` que manipular.
+    respx.get(SIMPLE_URL).mock(return_value=httpx.Response(200, html=SIMPLE_HTML))
+    response = await client.get(
+        "/pypi/simple/django", headers={"Host": "evil.example"}, follow_redirects=False
+    )
+    assert response.status_code == 200
+    assert "location" not in response.headers
+    assert PROXY_FILE in response.text  # enlaces con proxy_base_url, no con el Host
+
+
+async def test_simple_index_without_slash_rejects_an_invalid_name(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get("/pypi/simple/..evil", follow_redirects=False)
+    assert response.status_code == 404
+    assert "location" not in response.headers
+
+
+async def test_simple_index_without_slash_requires_a_token(
+    pypi_client: PyPIClientFactory,
+) -> None:
+    async with pypi_client(token=None) as anonymous:
+        response = await anonymous.get("/pypi/simple/django", follow_redirects=False)
+    assert response.status_code == 401
+
+
+async def test_other_routes_do_not_redirect_on_trailing_slash(client: httpx.AsyncClient) -> None:
+    response = await client.get("/healthz/", headers={"Host": "evil.example"})
+    assert response.status_code == 404
 
 
 @respx.mock

@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from supply_shield.api.auth import get_request_context
 from supply_shield.cache.memory import MemoryCache
+from supply_shield.cache.observed import ObservedCache
 from supply_shield.cache.redis import RedisCache
 from supply_shield.config import DEFAULT_ANALYZER_TIMEOUT_SECONDS
 from supply_shield.core import Analyzer, RequestContext
@@ -57,6 +58,12 @@ def _analyzers(request: Request) -> tuple[Analyzer, ...]:
         msg = "Analyzers not initialized"
         raise RuntimeError(msg)
     return analyzers
+
+
+def _decision_cache(cache: object) -> MemoryCache | RedisCache | ObservedCache | None:
+    if isinstance(cache, MemoryCache | RedisCache | ObservedCache):
+        return cache
+    return None
 
 
 def _timeout(request: Request) -> float:
@@ -165,7 +172,7 @@ async def scan_lockfile(
             policy=_policy(request),
             analyzers=_analyzers(request),
             evaluation=EvaluationRequest(
-                cache=cache if isinstance(cache, MemoryCache | RedisCache) else None,
+                cache=_decision_cache(cache),
                 revision=revision,
                 timeout_seconds=_timeout(request),
                 gate=gate if isinstance(gate, EvaluationGate) else None,
