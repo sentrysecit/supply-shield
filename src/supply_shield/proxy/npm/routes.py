@@ -46,6 +46,7 @@ from supply_shield.proxy.upstream import (
     UpstreamTooLargeError,
 )
 from supply_shield.proxy.validation import validate_package_name, validate_tarball_filename
+from supply_shield.sbom.observed import make_verified_recorder
 
 router = APIRouter(prefix="/npm", tags=["npm"])
 _log = structlog.get_logger(__name__)
@@ -247,8 +248,16 @@ async def _serve_tarball(
             project=project,
         )
     action = DecisionAction.ALLOW if decision is None else decision.action
+    on_verified = make_verified_recorder(
+        request.app,
+        proxy.context,
+        PackageRef.of(Ecosystem.NPM, package, tarball.version),
+        decision,
+    )
     _log.info("npm.tarball.streaming", package=package, filename=filename)
-    return verified_response(download, headers={DECISION_HEADER: action.value})
+    return verified_response(
+        download, headers={DECISION_HEADER: action.value}, on_verified=on_verified
+    )
 
 
 @router.get("/{package}/-/{filename}")

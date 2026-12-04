@@ -15,7 +15,7 @@ from supply_shield.analyzers.dependency_confusion import DependencyConfusionAnal
 from supply_shield.analyzers.typosquatting import SeverityThresholds, TyposquattingAnalyzer
 from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.analyzers.vulnerabilities.client import build_osv_http_client
-from supply_shield.api import admin, auth, health, scan
+from supply_shield.api import admin, auth, builds, health, scan
 from supply_shield.api.admin.sync import refresh_loop, safe_refresh
 from supply_shield.api.limits import RequestLimitsMiddleware
 from supply_shield.api.metrics import router as metrics_router
@@ -41,6 +41,7 @@ from supply_shield.proxy.npm import routes as npm_routes
 from supply_shield.proxy.pypi import PyPIRegistry
 from supply_shield.proxy.pypi import router as pypi_router
 from supply_shield.proxy.upstream import build_upstream_client
+from supply_shield.sbom.observed import InMemoryObservedBuildStore
 
 _logger = structlog.get_logger(__name__)
 
@@ -68,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin.router)
     app.include_router(pypi_router)
     app.include_router(scan.router)
+    app.include_router(builds.router)
     _init_token_store(app, settings)
     _init_upstream_client(app, settings)
     _init_policy(app, settings)
@@ -75,6 +77,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _init_typosquatting(app, settings)
     _init_pypi(app, settings)
     _init_analyzers(app, settings)
+    app.state.observed_builds = InMemoryObservedBuildStore(
+        max_builds=settings.observed_builds_max_entries
+    )
     _init_rate_limiter(app, settings)
     # El último añadido es el más externo: encabezados → id de petición → límites.
     app.add_middleware(

@@ -43,7 +43,7 @@ class InstallScriptsAnalyzer:
                         package=package,
                     )
                 ]
-        elif ecosystem == Ecosystem.PYPI:
+        elif ecosystem == Ecosystem.PYPI and scripts:
             if "sdist-only" in scripts:
                 return [
                     Finding(
@@ -54,14 +54,13 @@ class InstallScriptsAnalyzer:
                         package=package,
                     )
                 ]
-            if scripts:
-                return [
-                    Finding(
-                        rule="install_scripts",
-                        severity=Severity.CRITICAL,
-                        source="heuristics",
-                        detail="PyPI package declares install logic",
-                        package=package,
-                    )
-                ]
+            return [
+                Finding(
+                    rule="install_scripts",
+                    severity=Severity.CRITICAL,
+                    source="heuristics",
+                    detail="PyPI package declares install logic",
+                    package=package,
+                )
+            ]
         return []

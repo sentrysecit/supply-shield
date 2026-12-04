@@ -146,6 +146,10 @@ class Settings(BaseSettings):
     # Directorio para almacenamiento de artefactos direccionado por hash.
     artifacts_dir: str = Field(default=".artifacts")
 
+    # SBOM observado por build (D2-4): máximo de builds retenidos en memoria
+    # (política LRU por pareja proyecto/build).
+    observed_builds_max_entries: int = Field(default=1024, ge=1)
+
     @field_validator(
         "proxy_base_url",
         "npm_registry_url",

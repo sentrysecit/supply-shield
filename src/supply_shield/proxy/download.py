@@ -14,7 +14,8 @@ de en un 200 con el cuerpo cortado.
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Mapping
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Literal
 
 import httpx
@@ -91,7 +92,11 @@ class UpstreamDownload:
         self._max_bytes = settings.upstream_max_response_bytes
         self._max_seconds = settings.download_max_seconds
 
-    async def iter_verified(self) -> AsyncIterator[bytes]:
+    async def iter_verified(
+        self,
+        *,
+        on_verified: Callable[[str], Awaitable[None] | None] | None = None,
+    ) -> AsyncIterator[bytes]:
         """Reenvía los bytes tal como llegan y verifica el digest al terminar.
 
         Los bytes no se decodifican ni se modifican. Si el total pasa el límite de
@@ -100,6 +105,8 @@ class UpstreamDownload:
         servirla como artefacto válido. La descarga entera no puede durar más de
         ``download_max_seconds``: un upstream que gotea bytes nunca dispara el timeout
         de lectura (por chunk), así que al vencer se lanza :class:`UpstreamRequestError`.
+        Cuando el stream termina íntegro, se invoca ``on_verified`` (si se proporcionó)
+        con ``"<algoritmo>:<hex>"``.
         """
         hasher = hashlib.new(self._algorithm)
         seen = 0
@@ -130,12 +137,17 @@ class UpstreamDownload:
                 yield chunk
         finally:
             await self.aclose()
-        if self._expected_hex is not None and hasher.hexdigest() != self._expected_hex:
+        digest = hasher.hexdigest()
+        if self._expected_hex is not None and digest != self._expected_hex:
             mismatch = UpstreamIntegrityError(
                 f"{self._algorithm.upper()} of {self._url} did not match the expected digest",
             )
             record_upstream_error(mismatch, self._url.host)
             raise mismatch
+        if on_verified is not None:
+            result = on_verified(f"{self._algorithm}:{digest}")
+            if inspect.isawaitable(result):
+                await result
 
     async def aclose(self) -> None:
         """Libera la conexión upstream sin leer el resto del cuerpo.
@@ -156,9 +168,16 @@ class _VerifiedStreamingResponse(StreamingResponse):
     plazo vencido): sin este ``finally`` la conexión upstream quedaría abierta.
     """
 
-    def __init__(self, download: "UpstreamDownload", headers: Mapping[str, str] | None) -> None:
+    def __init__(
+        self,
+        download: "UpstreamDownload",
+        headers: Mapping[str, str] | None,
+        on_verified: Callable[[str], Awaitable[None] | None] | None,
+    ) -> None:
         super().__init__(
-            download.iter_verified(), media_type="application/octet-stream", headers=headers
+            download.iter_verified(on_verified=on_verified),
+            media_type="application/octet-stream",
+            headers=headers,
         )
         self._download = download
 
@@ -170,14 +189,17 @@ class _VerifiedStreamingResponse(StreamingResponse):
 
 
 def verified_response(
-    download: "UpstreamDownload", headers: Mapping[str, str] | None = None
+    download: "UpstreamDownload",
+    headers: Mapping[str, str] | None = None,
+    *,
+    on_verified: Callable[[str], Awaitable[None] | None] | None = None,
 ) -> StreamingResponse:
     """Respuesta HTTP que reenvía ``download`` verificado y siempre cierra el upstream.
 
     Sin ``Content-Length`` a propósito: cortar el stream cuando el hash no coincide
     deja al cliente con un cuerpo incompleto que rechaza.
     """
-    return _VerifiedStreamingResponse(download, headers)
+    return _VerifiedStreamingResponse(download, headers, on_verified)
 
 
 async def open_upstream_download(
