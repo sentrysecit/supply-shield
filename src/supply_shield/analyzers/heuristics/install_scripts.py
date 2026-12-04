@@ -8,6 +8,17 @@ from supply_shield.policy.rules import Rule
 _RISKY_SCRIPTS = {"preinstall", "install", "postinstall"}
 
 
+def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> dict[str, str]:
+    if version is None:
+        return metadata.scripts
+    for release in metadata.versions:
+        if release.version == version:
+            if release.scripts is not None:
+                return release.scripts
+            return metadata.scripts
+    return metadata.scripts
+
+
 class InstallScriptsAnalyzer:
     rule = Rule.INSTALL_SCRIPTS.value
 
@@ -15,20 +26,11 @@ class InstallScriptsAnalyzer:
         self.settings = settings
         self.metadata = metadata
 
-    def _npm_scripts_for(self, package: PackageRef) -> dict[str, str]:
-        """Devuelve los scripts de la versión pedida o, si no hay por versión, los del paquete."""
-        if package.version is not None:
-            for release in self.metadata.versions:
-                if release.version == package.version:
-                    if release.scripts is not None:
-                        return release.scripts
-                    break
-        return self.metadata.scripts
-
     async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+        scripts = _scripts_for(self.metadata, package.version)
         ecosystem = self.metadata.package.ecosystem
         if ecosystem == Ecosystem.NPM:
-            declared = set(self._npm_scripts_for(package).keys()) & _RISKY_SCRIPTS
+            declared = set(scripts.keys()) & _RISKY_SCRIPTS
             if declared:
                 return [
                     Finding(
@@ -41,14 +43,25 @@ class InstallScriptsAnalyzer:
                         package=package,
                     )
                 ]
-        elif ecosystem == Ecosystem.PYPI and self.metadata.scripts:
-            return [
-                Finding(
-                    rule="install_scripts",
-                    severity=Severity.CRITICAL,
-                    source="heuristics",
-                    detail="PyPI package declares install logic",
-                    package=package,
-                )
-            ]
+        elif ecosystem == Ecosystem.PYPI:
+            if "sdist-only" in scripts:
+                return [
+                    Finding(
+                        rule="install_scripts",
+                        severity=Severity.MEDIUM,
+                        source="heuristics",
+                        detail="PyPI release offers only an sdist",
+                        package=package,
+                    )
+                ]
+            if scripts:
+                return [
+                    Finding(
+                        rule="install_scripts",
+                        severity=Severity.CRITICAL,
+                        source="heuristics",
+                        detail="PyPI package declares install logic",
+                        package=package,
+                    )
+                ]
         return []
