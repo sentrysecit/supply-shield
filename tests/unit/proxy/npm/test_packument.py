@@ -249,3 +249,33 @@ async def test_routes_use_the_app_shared_upstream_client(npm_client: NpmClientFa
         second = await client.get("/npm/express")
     assert first.status_code == second.status_code == 200
     assert seen == ["https://registry.npmjs.org/express"] * 2
+
+
+@respx.mock
+async def test_get_packument_uses_configured_npm_registry_url(
+    npm_client: NpmClientFactory, make_settings: SettingsFactory
+) -> None:
+    local_packument = {
+        "name": "local-pkg",
+        "versions": {
+            "1.0.0": {
+                "version": "1.0.0",
+                "dist": {
+                    "tarball": "http://verdaccio/local-pkg/-/local-pkg-1.0.0.tgz",
+                    "integrity": "sha512-abc",
+                },
+            }
+        },
+        "dist-tags": {"latest": "1.0.0"},
+    }
+    route = respx.get("http://verdaccio/local-pkg").respond(200, json=local_packument)
+    settings = make_settings(
+        npm_registry_url="http://verdaccio",
+        upstream_hosts=("verdaccio",),
+    )
+    async with npm_client(settings) as client:
+        response = await client.get("/npm/local-pkg")
+    assert response.status_code == 200
+    assert route.called
+    tarball = response.json()["versions"]["1.0.0"]["dist"]["tarball"]
+    assert tarball == "http://localhost:8000/npm/local-pkg/-/local-pkg-1.0.0.tgz"

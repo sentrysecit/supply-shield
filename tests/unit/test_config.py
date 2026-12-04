@@ -40,3 +40,14 @@ def test_proxy_base_url_is_normalized(value: str, expected: str) -> None:
 def test_proxy_base_url_rejects_non_origin_values(value: str) -> None:
     with pytest.raises(ValidationError, match="proxy_base_url"):
         _settings(proxy_base_url=value)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["npm_registry_url", "pypi_registry_url", "pypi_files_base_url"],
+)
+def test_upstream_registry_urls_are_normalized_and_validated(field: str) -> None:
+    settings = _settings(**{field: "http://local-registry:8080/"})
+    assert getattr(settings, field) == "http://local-registry:8080"
+    with pytest.raises(ValidationError, match=field):
+        _settings(**{field: "ftp://local-registry:8080"})

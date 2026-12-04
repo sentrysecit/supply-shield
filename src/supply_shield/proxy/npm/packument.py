@@ -23,15 +23,6 @@ from supply_shield.proxy.upstream import upstream_get
 _NPM_REGISTRY = "https://registry.npmjs.org"
 _log = structlog.get_logger(__name__)
 
-# Un nombre npm, con scope opcional, solo usa caracteres que ``encodeURIComponent``
-# deja igual y no empieza por punto ni guion bajo. Se aceptan mayúsculas y ~'!()*
-# porque hay paquetes antiguos que los usan (p. ej. ``JSONStream``). Nada de esto
-# puede cambiar la ruta o la query de la URL upstream: ni ``/`` fuera del scope, ni
-# ``?``, ``#``, ``%``, espacios o caracteres de control.
-_NAME_PART = r"[A-Za-z0-9~!'()*-][A-Za-z0-9._~!'()*-]*"
-_NPM_NAME = re.compile(rf"(?:@{_NAME_PART}/)?{_NAME_PART}")
-_MAX_NAME_LENGTH = 214
-
 # Algoritmos del ``integrity`` (SSRI) que sabemos verificar, con el tamaño de su digest.
 _SRI_ALGORITHMS: Mapping[str, DigestAlgorithm] = {"sha512": "sha512", "sha1": "sha1"}
 _DIGEST_SIZES: Mapping[DigestAlgorithm, int] = {"sha512": 64, "sha1": 20}
@@ -54,20 +45,9 @@ class ExpectedDigest(NamedTuple):
     hex: str
 
 
-def validate_package_name(name: str) -> None:
-    """Rechaza todo lo que no tenga la forma de un nombre de paquete npm.
-
-    Se valida contra una forma estricta en lugar de buscar secuencias peligrosas:
-    así ningún nombre puede añadir segmentos, una query o un fragmento a la URL
-    upstream, aunque llegue codificado. Lanza ``ValueError`` si el nombre no es válido.
-    """
-    if len(name) > _MAX_NAME_LENGTH or _NPM_NAME.fullmatch(name) is None:
-        raise ValueError(f"invalid npm package name {name!r}")
-
-
-def packument_url(package: str) -> str:
+def packument_url(package: str, registry_url: str = _NPM_REGISTRY) -> str:
     """URL del packument de ``package`` en el registro upstream, con el nombre codificado."""
-    return f"{_NPM_REGISTRY}/{quote(package, safe='@/')}"
+    return f"{registry_url.rstrip('/')}/{quote(package, safe='@/')}"
 
 
 def parse_packument(response: httpx.Response) -> dict[str, Any]:
@@ -79,7 +59,8 @@ def parse_packument(response: httpx.Response) -> dict[str, Any]:
     """
     try:
         data = response.json()
-    except ValueError as error:
+    # Un JSON anidado sin fin agota la pila del parser: también es un upstream inválido.
+    except (ValueError, RecursionError) as error:
         raise InvalidPackumentError("upstream packument is not valid JSON") from error
     if not isinstance(data, dict):
         raise InvalidPackumentError("upstream packument is not a JSON object")
@@ -182,15 +163,35 @@ def _parse_time(value: Any) -> datetime | None:
         return None
 
 
-def to_upstream_metadata(packument: dict[str, Any]) -> UpstreamMetadata:
+def _extract_version_scripts(version_info: dict[str, Any]) -> dict[str, str]:
+    """Extrae los scripts declarados por una versión (incluido ``hasInstallScript``)."""
+    scripts: dict[str, str] = {}
+    raw_scripts = version_info.get("scripts", {})
+    if isinstance(raw_scripts, dict):
+        scripts = {
+            key: value
+            for key, value in raw_scripts.items()
+            if isinstance(key, str) and isinstance(value, str)
+        }
+    # Los packuments abreviados (vnd.npm.install-v1+json) omiten ``scripts``
+    # pero incluyen ``hasInstallScript: true`` cuando existe pre/install/postinstall.
+    if version_info.get("hasInstallScript") is True and not (
+        set(scripts) & {"preinstall", "install", "postinstall"}
+    ):
+        scripts["install"] = "hasInstallScript"
+    return scripts
+
+
+def to_upstream_metadata(packument: dict[str, Any], name: str | None = None) -> UpstreamMetadata:
     """Convierte un packument de npm al modelo común ``UpstreamMetadata``.
 
-    Extrae las versiones con su fecha de publicación (de ``time``), los scripts
-    de la versión ``latest`` y los mantenedores. Los detectores consumen este
-    modelo sin conocer el formato específico de npm. Los campos con un tipo
-    inesperado se tratan como ausentes.
+    Extrae las versiones con su fecha de publicación (de ``time``) y sus scripts,
+    los scripts de la versión ``latest`` y los mantenedores. Los detectores consumen
+    este modelo sin conocer el formato específico de npm. Los campos con un tipo
+    inesperado se tratan como ausentes. ``name`` es el paquete pedido (ya validado):
+    manda sobre el ``name`` del upstream, que puede faltar o nombrar otro paquete.
     """
-    name = packument.get("name", "")
+    name = name or packument.get("name", "")
     versions_data = versions_of(packument)
     time_data = packument.get("time", {}) if isinstance(packument.get("time"), dict) else {}
     dist_tags = (
@@ -199,22 +200,24 @@ def to_upstream_metadata(packument: dict[str, Any]) -> UpstreamMetadata:
     latest_version = dist_tags.get("latest")
 
     releases: list[PackageRelease] = []
+    scripts_by_version: dict[str, dict[str, str]] = {}
     for version_key, version_info in versions_data.items():
         if not isinstance(version_info, dict):
             continue
         published_at = _parse_time(time_data.get(version_key))
-        releases.append(PackageRelease(version=version_key, published_at=published_at))
+        version_scripts = _extract_version_scripts(version_info)
+        scripts_by_version[version_key] = version_scripts
+        releases.append(
+            PackageRelease(
+                version=version_key,
+                published_at=published_at,
+                scripts=version_scripts,
+            )
+        )
 
     scripts: dict[str, str] = {}
-    if isinstance(latest_version, str) and latest_version in versions_data:
-        latest_info = versions_data[latest_version]
-        raw_scripts = latest_info.get("scripts", {}) if isinstance(latest_info, dict) else {}
-        if isinstance(raw_scripts, dict):
-            scripts = {
-                key: value
-                for key, value in raw_scripts.items()
-                if isinstance(key, str) and isinstance(value, str)
-            }
+    if isinstance(latest_version, str) and latest_version in scripts_by_version:
+        scripts = dict(scripts_by_version[latest_version])
 
     maintainers: list[Maintainer] = []
     raw_maintainers = packument.get("maintainers", [])
@@ -243,7 +246,8 @@ async def fetch_packument(
 
     Se reenvía la cabecera ``accept`` para que el upstream devuelva el formato
     completo o el abreviado (`vnd.npm.install-v1+json`) según lo que pida el cliente.
-    ``package`` debe haber pasado :func:`validate_package_name`.
+    ``package`` debe haber pasado ``proxy.validation.validate_package_name``.
     """
     headers: Mapping[str, str] | None = {"Accept": accept} if accept else None
-    return await upstream_get(client, packument_url(package), settings, headers=headers)
+    url = packument_url(package, settings.npm_registry_url)
+    return await upstream_get(client, url, settings, headers=headers)

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import structlog
 
 from supply_shield.proxy.pypi.models import DistributionFile, SimpleProject
-from supply_shield.proxy.pypi.urls import proxy_file_url
+from supply_shield.proxy.pypi.urls import DEFAULT_FILES_BASE_URL, proxy_file_url
 
 _log = structlog.get_logger(__name__)
 
@@ -22,11 +22,15 @@ _API_VERSION_FULL = "1.1"
 _API_VERSION_BASE = "1.0"
 
 
-def _served_files(project: SimpleProject, base_url: str) -> list[tuple[DistributionFile, str]]:
+def _served_files(
+    project: SimpleProject,
+    base_url: str,
+    files_base_url: str = DEFAULT_FILES_BASE_URL,
+) -> list[tuple[DistributionFile, str]]:
     """Archivos del índice con su URL en el proxy; descarta los que no se pueden servir."""
     served: list[tuple[DistributionFile, str]] = []
     for file in project.files:
-        url = proxy_file_url(base_url, file)
+        url = proxy_file_url(base_url, file, files_base_url)
         if url is None:
             _log.warning(
                 "pypi.index.file_dropped",
@@ -53,7 +57,11 @@ def _html_anchor(file: DistributionFile, url: str) -> str:
     return f"<a {' '.join(attributes)}>{escape(file.filename)}</a>"
 
 
-def render_html(project: SimpleProject, base_url: str) -> str:
+def render_html(
+    project: SimpleProject,
+    base_url: str,
+    files_base_url: str = DEFAULT_FILES_BASE_URL,
+) -> str:
     """Renderiza el índice simple como HTML (PEP 503)."""
     lines = [
         "<!DOCTYPE html>",
@@ -65,7 +73,9 @@ def render_html(project: SimpleProject, base_url: str) -> str:
         "<body>",
         f"<h1>Links for {escape(project.name)}</h1>",
     ]
-    lines.extend(_html_anchor(file, url) for file, url in _served_files(project, base_url))
+    lines.extend(
+        _html_anchor(file, url) for file, url in _served_files(project, base_url, files_base_url)
+    )
     lines += ["</body>", "</html>"]
     return "\n".join(lines)
 
@@ -90,13 +100,17 @@ def _json_file(file: DistributionFile, url: str) -> dict[str, object]:
     return entry
 
 
-def render_json(project: SimpleProject, base_url: str) -> dict[str, object]:
+def render_json(
+    project: SimpleProject,
+    base_url: str,
+    files_base_url: str = DEFAULT_FILES_BASE_URL,
+) -> dict[str, object]:
     """Renderiza el índice simple como JSON (PEP 691).
 
     Declara la versión 1.1 de la API solo si puede cumplir la PEP 700: el upstream
     publicó ``versions`` y el ``size`` de cada archivo servido. Si no, declara 1.0.
     """
-    served = _served_files(project, base_url)
+    served = _served_files(project, base_url, files_base_url)
     complete = project.versions is not None and all(file.size is not None for file, _ in served)
     payload: dict[str, object] = {
         "meta": {"api-version": _API_VERSION_FULL if complete else _API_VERSION_BASE},

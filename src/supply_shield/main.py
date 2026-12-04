@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
+import redis.asyncio as redis
 import structlog
 from fastapi import FastAPI
 
@@ -16,8 +17,16 @@ from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.analyzers.vulnerabilities.client import build_osv_http_client
 from supply_shield.api import admin, auth, builds, health, scan
 from supply_shield.api.admin.sync import refresh_loop, safe_refresh
+from supply_shield.api.limits import RequestLimitsMiddleware
 from supply_shield.api.metrics import router as metrics_router
+from supply_shield.api.rate_limit import (
+    CounterStore,
+    MemoryCounterStore,
+    RateLimiter,
+    RedisCounterStore,
+)
 from supply_shield.api.request_id import RequestIdMiddleware
+from supply_shield.api.security_headers import SecurityHeadersMiddleware
 from supply_shield.cache import MemoryCache
 from supply_shield.cache.observed import ObservedCache
 from supply_shield.config import Settings, get_settings
@@ -42,7 +51,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings)
 
-    app = FastAPI(title="Supply-Shield", version=__version__, lifespan=_lifespan)
+    # /docs, /redoc y /openapi.json solo con SUPPLY_SHIELD_EXPOSE_DOCS (ADR 0017).
+    docs = settings.expose_docs
+    app = FastAPI(
+        title="Supply-Shield",
+        version=__version__,
+        lifespan=_lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
+        # Starlette construiría el Location con el Host del cliente (redirección abierta).
+        redirect_slashes=False,
+    )
     app.include_router(health.router)
     app.include_router(metrics_router)
     app.include_router(npm_routes.router)
@@ -60,7 +80,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.observed_builds = InMemoryObservedBuildStore(
         max_builds=settings.observed_builds_max_entries
     )
+    _init_rate_limiter(app, settings)
+    # El último añadido es el más externo: encabezados → id de petición → límites.
+    app.add_middleware(
+        RequestLimitsMiddleware,
+        max_request_bytes=settings.max_request_bytes,
+        timeout_seconds=settings.request_timeout_seconds,
+        write_timeout_seconds=settings.response_write_timeout_seconds,
+        response_max_seconds=settings.download_max_seconds,
+    )
     app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     return app
 
 
@@ -95,6 +125,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         osv_http: httpx.AsyncClient | None = getattr(app.state, "osv_http", None)
         if osv_http is not None:
             await osv_http.aclose()
+        rate_limit_redis: redis.Redis | None = getattr(app.state, "rate_limit_redis", None)
+        if rate_limit_redis is not None:
+            await rate_limit_redis.aclose()
 
 
 def _init_analyzers(app: FastAPI, settings: Settings) -> None:
@@ -114,6 +147,31 @@ def _init_analyzers(app: FastAPI, settings: Settings) -> None:
     app.state.decision_cache = ObservedCache(MemoryCache.from_settings(settings))
     app.state.evaluation_gate = EvaluationGate()
     app.state.analyzer_timeout_seconds = settings.analyzer_timeout_seconds
+
+
+def _init_rate_limiter(app: FastAPI, settings: Settings) -> None:
+    """Crea el rate limit por proyecto (ADR 0017); ``get_request_context`` lo aplica.
+
+    Con ``memory`` el límite es por proceso; con ``redis`` se comparte entre réplicas.
+    Crear el cliente Redis no abre conexión: si falla o no responde a tiempo, decide
+    ``fail_open``.
+    """
+    store: CounterStore
+    if settings.rate_limit_backend == "redis":
+        timeout = settings.rate_limit_store_timeout_seconds
+        client = redis.Redis.from_url(
+            settings.redis_url, socket_timeout=timeout, socket_connect_timeout=timeout
+        )
+        app.state.rate_limit_redis = client
+        store = RedisCounterStore(client)
+    else:
+        store = MemoryCounterStore()
+    app.state.rate_limiter = RateLimiter(
+        store,
+        limit=settings.rate_limit_per_minute,
+        fail_open=settings.rate_limit_fail_open,
+        timeout_seconds=settings.rate_limit_store_timeout_seconds,
+    )
 
 
 def _init_pypi(app: FastAPI, settings: Settings) -> None:
