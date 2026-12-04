@@ -42,15 +42,15 @@ class EvaluationGate:
 
 @dataclass(frozen=True, slots=True)
 class EvaluationRequest:
-    """Caché, revisión de la política y tiempo límite de una evaluación.
+    """Caché, revisión/fingerprint de la política y tiempo límite de una evaluación.
 
-    ``revision`` es la de ``PolicyHolder``: entra en la clave para no reutilizar
-    una decisión cuando cambia una excepción. ``gate`` se comparte entre
-    peticiones; sin ella cada evaluación usa la suya.
+    ``revision`` es la revisión (int) o el fingerprint (str) de ``PolicyHolder``:
+    entra en la clave para no reutilizar una decisión cuando cambia una excepción.
+    ``gate`` se comparte entre peticiones; sin ella cada evaluación usa la suya.
     """
 
     cache: Cache | None = None
-    revision: int = 0
+    revision: int | str = 0
     timeout_seconds: float = DEFAULT_ANALYZER_TIMEOUT_SECONDS
     gate: EvaluationGate | None = None
 
@@ -73,7 +73,7 @@ class PackageEvaluator:
         self._analyzers = tuple(analyzers)
         self._policy = policy
         self._cache = options.cache
-        self._revision = options.revision
+        self._revision: int | str = options.revision
         self._timeout = options.timeout_seconds
         self._gate = options.gate if options.gate is not None else EvaluationGate()
 

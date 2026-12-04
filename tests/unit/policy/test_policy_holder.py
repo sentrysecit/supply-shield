@@ -44,6 +44,70 @@ def _holder(policy: Policy | None = None) -> PolicyHolder:
     return PolicyHolder(base, default_source(Path("policy.yaml"), now=NOW))
 
 
+def test_fingerprint_is_equal_for_identical_policies() -> None:
+    """Dos holders con la misma política base y excepciones tienen el mismo fingerprint."""
+    holder1 = _holder()
+    holder2 = _holder()
+
+    assert holder1.fingerprint == holder2.fingerprint
+
+
+def test_fingerprint_changes_when_exception_is_added() -> None:
+    """Agregar una excepción cambia el fingerprint."""
+    holder1 = _holder()
+    holder2 = _holder()
+    exception_id = uuid4()
+    holder2.put_exception(exception_id, _api_exception("CVE-NEW"))
+
+    assert holder1.fingerprint != holder2.fingerprint
+
+
+def test_fingerprint_changes_when_exception_is_removed() -> None:
+    """Quitar una excepción cambia el fingerprint respecto al estado con la excepción."""
+    holder = _holder()
+    exception_id = uuid4()
+    holder.put_exception(exception_id, _api_exception("CVE-1"))
+    fingerprint_with_exception = holder.fingerprint
+    holder.remove_exception(exception_id)
+
+    assert holder.fingerprint != fingerprint_with_exception
+
+
+def test_fingerprint_changes_when_base_policy_changes() -> None:
+    """Cambiar la política base (reglas) cambia el fingerprint."""
+    holder1 = _holder()
+    holder2 = _holder()
+    edited = Policy.model_validate({"rules": {"new_package": {"mode": "log"}}})
+    holder2.replace_base(edited, default_source(Path("other.yaml"), now=NOW))
+
+    assert holder1.fingerprint != holder2.fingerprint
+
+
+def test_fingerprint_stable_after_replace_dynamic_with_same_exceptions() -> None:
+    """replace_dynamic con las mismas excepciones no cambia el fingerprint."""
+    holder1 = _holder()
+    holder2 = _holder()
+    exception_id = uuid4()
+    exc = _api_exception("CVE-1")
+    holder1.put_exception(exception_id, exc)
+    holder2.put_exception(exception_id, exc)
+    holder2.replace_dynamic({exception_id: exc})
+
+    assert holder1.fingerprint == holder2.fingerprint
+
+
+def test_fingerprint_changes_after_replace_dynamic_with_different_exceptions() -> None:
+    """replace_dynamic con excepciones diferentes cambia el fingerprint."""
+    holder1 = _holder()
+    holder2 = _holder()
+    exception_id = uuid4()
+    holder1.put_exception(exception_id, _api_exception("CVE-1"))
+    holder2.put_exception(exception_id, _api_exception("CVE-1"))
+    holder2.replace_dynamic({exception_id: _api_exception("CVE-2")})
+
+    assert holder1.fingerprint != holder2.fingerprint
+
+
 def test_starts_with_the_base_policy() -> None:
     holder = _holder()
 
