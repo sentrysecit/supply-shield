@@ -24,7 +24,13 @@ from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.request_context import RequestContext
 from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.metrics import record_rejection
-from supply_shield.proxy.download import open_upstream_download, verified_response
+from supply_shield.proxy.download import (
+    cached_artifact,
+    cached_response,
+    download_writer,
+    open_upstream_download,
+    verified_response,
+)
 from supply_shield.proxy.enforcement import (
     DECISION_HEADER,
     EnforcementTarget,
@@ -244,6 +250,17 @@ async def _serve_file(
         )
     )
     _log.info("pypi.file.request", path=path, project=context.project)
+    # La decisión ya está tomada: recién ahora se consulta la caché. La identidad
+    # es el nombre normalizado y el archivo del nombre parseado, nunca el digest
+    # de la ruta: con el digest del cliente, una entrada ajena se podría servir
+    # con otro nombre.
+    store = getattr(request.app.state, "artifact_store", None)
+    identity = f"pypi:{name}:{path.rsplit('/', 1)[-1]}"
+    cached = await cached_artifact(store, "sha256", expected_sha256, identity)
+    if cached is not None:
+        _log.info("pypi.file.cache_hit", path=path, version=version, project=context.project)
+        return cached_response(cached, headers={DECISION_HEADER: action.value})
+    writer = download_writer(store, "sha256", expected_sha256, identity)
     try:
         download = await open_upstream_download(
             registry.client,
@@ -251,8 +268,11 @@ async def _serve_file(
             expected_sha256,
             registry.artifact_settings,
             algorithm="sha256",
+            writer=writer,
         )
     except _HANDLED_ERRORS as error:
+        if writer is not None:
+            await writer.abort()
         raise _http_error(
             error, "pypi.file.upstream_error", path=path, project=context.project
         ) from error
