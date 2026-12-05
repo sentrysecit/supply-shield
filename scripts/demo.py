@@ -45,16 +45,12 @@ from pydantic import BaseModel, ConfigDict
 
 from supply_shield.core.enums import DecisionAction
 
-# La demo solo lee una parte de la respuesta de /api/v1/scan: los modelos ignoran los
-# campos que no usa para no acoplarse al contrato completo de la API.
 SCAN_MODEL_CONFIG: Final = ConfigDict(frozen=True)
 
 COMPOSE_FILE: Final = "docker-compose.e2e.yml"
 SEED_SCRIPT: Final = "tests/e2e/env/seed_baits.py"
 DEMO_LOCKFILE: Final = "tests/unit/fixtures/lockfiles/package-lock-v3.json"
 DEFAULT_PROXY_URL: Final = "http://127.0.0.1:8000"
-# Token del laboratorio aislado, publico en tests/e2e/env/projects.e2e.yaml; el entorno
-# puede sobreescribirlo con SUPPLY_SHIELD_E2E_TOKEN, como en la suite e2e.
 DEFAULT_LAB_TOKEN: Final = "ss_e2e_local_token"  # noqa: S105
 TOKEN_ENV_VAR: Final = "SUPPLY_SHIELD_E2E_TOKEN"  # noqa: S105
 INSTALL_TIMEOUT_SECONDS: Final = 120
@@ -70,8 +66,6 @@ METRIC_PREFIXES: Final = (
 RULE_PREFIX: Final = "Regla: "
 OUTCOME_LABELS: Final = {"block": "BLOCKED", "allow": "ALLOWED", "other": "OTHER"}
 
-# Senales con las que npm y pip anuncian un bloqueo del proxy, copiadas de
-# tests/e2e/test_controlled_attack_e2e.py para que la demo juzgue igual que el e2e.
 JS_BLOCK_SIGNALS: Final = (
     "403",
     "etarget",
