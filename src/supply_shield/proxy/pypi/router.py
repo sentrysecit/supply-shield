@@ -52,6 +52,7 @@ from supply_shield.proxy.upstream import (
     UpstreamTooLargeError,
 )
 from supply_shield.proxy.validation import validate_artifact_path, validate_package_name
+from supply_shield.sbom.observed import make_verified_recorder
 
 
 class _AnyPathConvertor(Convertor[str]):
@@ -228,9 +229,20 @@ async def _serve_file(
     if decision is not None and decision.action is DecisionAction.BLOCK:
         _log.info("pypi.file.blocked", path=path, version=version, project=context.project)
         return blocked_response(PackageRef.of(Ecosystem.PYPI, name, version), decision)
-    if path.endswith(_METADATA_SUFFIX):
+    is_metadata = path.endswith(_METADATA_SUFFIX)
+    if is_metadata:
         expected_sha256 = None
     action = DecisionAction.ALLOW if decision is None else decision.action
+    on_verified = (
+        None
+        if is_metadata
+        else make_verified_recorder(
+            request.app,
+            context,
+            PackageRef.of(Ecosystem.PYPI, name, version),
+            decision,
+        )
+    )
     _log.info("pypi.file.request", path=path, project=context.project)
     try:
         download = await open_upstream_download(
@@ -244,7 +256,9 @@ async def _serve_file(
         raise _http_error(
             error, "pypi.file.upstream_error", path=path, project=context.project
         ) from error
-    return verified_response(download, headers={DECISION_HEADER: action.value})
+    return verified_response(
+        download, headers={DECISION_HEADER: action.value}, on_verified=on_verified
+    )
 
 
 @router.get("/packages/sha256/{digest}/{path:anypath}")
