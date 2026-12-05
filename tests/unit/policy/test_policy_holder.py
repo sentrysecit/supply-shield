@@ -291,9 +291,6 @@ def test_read_policy_file_propagates_a_missing_file(tmp_path: Path) -> None:
         read_policy_file(tmp_path / "missing.yaml")
 
 
-# --- Evaluator cache key tests (matching production build_evaluator) ---
-
-
 def test_evaluator_key_differs_after_policy_change() -> None:
     """Cache key for the same package/project differs after policy content change."""
     package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
@@ -303,7 +300,6 @@ def test_evaluator_key_differs_after_policy_change() -> None:
     fp1 = holder.fingerprint
     key1 = decision_cache_key(package, context_project, revision=fp1)
 
-    # Policy changes: add an exception
     holder.put_exception(uuid4(), _api_exception("CVE-NEW"))
     fp2 = holder.fingerprint
     key2 = decision_cache_key(package, context_project, revision=fp2)
@@ -314,7 +310,6 @@ def test_evaluator_key_differs_after_policy_change() -> None:
 
 async def test_evaluator_key_equal_after_identical_reload() -> None:
     """Cache key for the same package/project is equal after reloading identical content."""
-    # Ensure async function is properly typed
     package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
     context_project = "test-project"
 
@@ -322,7 +317,6 @@ async def test_evaluator_key_equal_after_identical_reload() -> None:
     fp1 = holder.fingerprint
     key1 = decision_cache_key(package, context_project, revision=fp1)
 
-    # Reload with identical content (simulate restart with same policy)
     holder.replace_base(holder.base, holder.source)
     fp2 = holder.fingerprint
     key2 = decision_cache_key(package, context_project, revision=fp2)
@@ -333,7 +327,6 @@ async def test_evaluator_key_equal_after_identical_reload() -> None:
 
 async def test_stale_allow_never_returned_after_policy_change() -> None:
     """An 'allow' cached under old fingerprint is never returned after policy changes."""
-    # Ensure async function is properly typed
     package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
     context = RequestContext(project="test-project")
     cache = MemoryCache.from_settings(Settings(_env_file=None))
@@ -342,35 +335,28 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
     fp1 = holder.fingerprint
     key1 = decision_cache_key(package, context.project, revision=fp1)
 
-    # First evaluation: ALLOW (no findings)
     evaluator1 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     decision1 = await evaluator1.evaluate_package(package, context)
     assert decision1.action == DecisionAction.ALLOW
 
-    # Verify it's cached under key1
     cached = await cache.get(key1)
     assert cached is not None
 
-    # Policy changes: add blocking exception
     holder.put_exception(uuid4(), _api_exception("CVE-BLOCK"))
     fp2 = holder.fingerprint
     key2 = decision_cache_key(package, context.project, revision=fp2)
     assert fp1 != fp2
     assert key1 != key2
 
-    # Second evaluation: built from holder (uses NEW fingerprint)
     evaluator2 = _build_evaluator(holder, (_block_analyzer(),), cache)
     decision2 = await evaluator2.evaluate_package(package, context)
 
-    # Should be BLOCK (or WARN due to degraded), NOT the stale ALLOW
     assert decision2.action != DecisionAction.ALLOW, f"Expected not ALLOW, got {decision2.action}"
-    # The new evaluation should use key2, not key1
     assert await cache.get(key2) is not None
 
 
 async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
     """In-flight evaluation keeps using the policy snapshot it started with."""
-    # Ensure async function is properly typed
     package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
     context = RequestContext(project="test-project")
     cache = MemoryCache.from_settings(Settings(_env_file=None))
@@ -379,12 +365,10 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
     fp_before = holder.fingerprint
     key_before = decision_cache_key(package, context.project, revision=fp_before)
 
-    # Barrier to coordinate reload during evaluation
     barrier = asyncio.Barrier(2)
 
     async def eval_with_barrier() -> PolicyDecision:
         evaluator = _build_evaluator(holder, (_allow_analyzer(),), cache)
-        # Wait at barrier to let reload happen
         await barrier.wait()
         return await evaluator.evaluate_package(package, context)
 
@@ -402,15 +386,11 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
     fp_after = holder.fingerprint
     key_after = decision_cache_key(package, context.project, revision=fp_after)
 
-    # In-flight evaluation used the OLD fingerprint
     assert fp_before != fp_after
     assert key_before != key_after
-    # The decision is consistent with the old policy (ALLOW)
     assert decision.action == DecisionAction.ALLOW
-    # The cache entry is under the old key
     assert await cache.get(key_before) is not None
 
-    # Next evaluation would use the new fingerprint
     evaluator2 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     await evaluator2.evaluate_package(package, context)
     assert await cache.get(key_after) is not None

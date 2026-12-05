@@ -15,8 +15,6 @@ services:
       # Projects and policy are deployment configuration, mounted read-only: the
       # admin API reloads config/policy.yaml from here without rebuilding the image.
       - ./config:/app/config:ro
-      # The artifact cache must persist across restarts and be writable by the
-      # non-root app user; Dockerfile creates it and chowns it to app:app.
       - artifacts_data:/var/lib/supply-shield/artifacts
     ports:
       - "8000:8000"

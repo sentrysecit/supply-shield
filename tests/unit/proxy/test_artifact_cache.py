@@ -48,8 +48,6 @@ OTHER_TOKEN = "artifact-cache-other-token"  # noqa: S105 - token de prueba
 PROJECT = "artifact-cache-tests"
 OTHER_PROJECT = "artifact-cache-other-tests"
 
-# --- npm --------------------------------------------------------------------
-
 NPM_PACKAGE = "express"
 NPM_FILENAME = "express-1.0.0.tgz"
 NPM_PATH = f"/npm/{NPM_PACKAGE}/-/{NPM_FILENAME}"
@@ -59,16 +57,12 @@ NPM_BYTES = b"express-tarball-through-the-artifact-cache"
 NPM_IDENTITY = f"npm:{NPM_PACKAGE}:{NPM_FILENAME}"
 NPM_KEY = f"sha512:{hashlib.sha512(NPM_BYTES).hexdigest()}"
 
-# Un segundo paquete que publica exactamente los mismos bytes: la decisión de
-# cada uno es independiente aunque la caché guarde un solo archivo.
 COPY_PACKAGE = "express-copy"
 COPY_FILENAME = "express-copy-1.0.0.tgz"
 COPY_PATH = f"/npm/{COPY_PACKAGE}/-/{COPY_FILENAME}"
 COPY_PACKUMENT_URL = f"https://registry.npmjs.org/{COPY_PACKAGE}"
 COPY_TARBALL_URL = f"https://registry.npmjs.org/{COPY_PACKAGE}/-/{COPY_FILENAME}"
 COPY_IDENTITY = f"npm:{COPY_PACKAGE}:{COPY_FILENAME}"
-
-# --- PyPI -------------------------------------------------------------------
 
 PYPI_A_FILENAME = "alpha-1.0-py3-none-any.whl"
 PYPI_A_ROUTE = "aa/bb/alpha-1.0-py3-none-any.whl"
@@ -93,7 +87,6 @@ PYPI_A_HASHED_PATH = f"/pypi/packages/sha256/{PYPI_A_SHA}/{PYPI_A_ROUTE}"
 PYPI_B_HASHED_PATH = f"/pypi/packages/sha256/{PYPI_B_SHA}/{PYPI_B_ROUTE}"
 PYPI_A_IDENTITY = f"pypi:alpha:{PYPI_A_FILENAME}"
 PYPI_B_IDENTITY = f"pypi:beta:{PYPI_B_FILENAME}"
-# El digest del paquete A en la ruta del paquete B (caso B-10 del pentest).
 MIXED_PATH = f"/pypi/packages/sha256/{PYPI_A_SHA}/{PYPI_B_ROUTE}"
 
 
@@ -255,9 +248,6 @@ def make_proxy(tmp_path: Path) -> MakeProxy:
     return factory
 
 
-# --- D5-7: los tres criterios de la caché ------------------------------------
-
-
 @respx.mock
 async def test_a_second_download_of_the_same_tarball_does_not_refetch(
     tmp_path: Path, make_proxy: MakeProxy
@@ -372,9 +362,6 @@ async def test_a_disabled_store_never_caches(tmp_path: Path, make_proxy: MakePro
     assert tarball.call_count == 2
 
 
-# --- (1) Los bytes servidos son los del upstream -----------------------------
-
-
 @respx.mock
 async def test_cached_and_uncached_bodies_are_the_upstream_bytes(
     tmp_path: Path, make_proxy: MakeProxy
@@ -391,9 +378,6 @@ async def test_cached_and_uncached_bodies_are_the_upstream_bytes(
     assert hashlib.sha256(uncached.content).hexdigest() == expected
     assert hashlib.sha256(cached.content).hexdigest() == expected
     assert uncached.content == cached.content == NPM_BYTES
-
-
-# --- (2) La decisión de política va antes que la caché -----------------------
 
 
 @respx.mock
@@ -444,9 +428,6 @@ async def test_a_blocked_pypi_file_is_refused_before_the_cache_is_touched(
     assert stored_before == stored_after == PYPI_A_BYTES
 
 
-# --- (4) Un cuerpo con hash que no cuadra no se publica ----------------------
-
-
 @respx.mock
 async def test_an_upstream_hash_mismatch_is_never_committed(
     tmp_path: Path, make_proxy: MakeProxy
@@ -463,9 +444,6 @@ async def test_an_upstream_hash_mismatch_is_never_committed(
     assert tarball.call_count == 1
     assert not _entry_path(root, NPM_KEY).exists()
     assert _empty_store(root)
-
-
-# --- (5) Un cliente que se va a mitad del stream no comitea ------------------
 
 
 @respx.mock
@@ -523,9 +501,6 @@ async def test_a_client_that_disconnects_mid_stream_commits_nothing(
     assert _empty_store(root)
 
 
-# --- (6) Dos paquetes deciden por separado sobre los mismos bytes ------------
-
-
 @respx.mock
 async def test_two_packages_get_independent_decisions_on_the_same_bytes(
     tmp_path: Path, make_proxy: MakeProxy
@@ -555,9 +530,6 @@ async def test_two_packages_get_independent_decisions_on_the_same_bytes(
     assert copy_tarball.call_count == 1
 
 
-# --- (7) Un fallo del escritor no cambia la respuesta ------------------------
-
-
 @respx.mock
 async def test_a_writer_failure_never_changes_the_response(
     tmp_path: Path, make_proxy: MakeProxy, monkeypatch: pytest.MonkeyPatch
@@ -582,9 +554,6 @@ async def test_a_writer_failure_never_changes_the_response(
     assert not _entry_path(root, NPM_KEY).exists()
 
 
-# --- (8) Con el tope lleno la descarga se sirve igual ------------------------
-
-
 @respx.mock
 async def test_a_full_store_serves_the_download_and_logs_once(
     tmp_path: Path,
@@ -606,9 +575,6 @@ async def test_a_full_store_serves_the_download_and_logs_once(
     assert not _entry_path(root, NPM_KEY).exists()
     full = [entry for entry in store_logs if entry.get("event") == "artifact_cache.full"]
     assert len(full) == 1
-
-
-# --- (9) El digest de la ruta no entrega otro artefacto ----------------------
 
 
 @respx.mock

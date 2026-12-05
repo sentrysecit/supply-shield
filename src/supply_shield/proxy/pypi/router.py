@@ -250,10 +250,6 @@ async def _serve_file(
         )
     )
     _log.info("pypi.file.request", path=path, project=context.project)
-    # La decisión ya está tomada: recién ahora se consulta la caché. La identidad
-    # es el nombre normalizado y el archivo del nombre parseado, nunca el digest
-    # de la ruta: con el digest del cliente, una entrada ajena se podría servir
-    # con otro nombre.
     store = getattr(request.app.state, "artifact_store", None)
     identity = f"pypi:{name}:{path.rsplit('/', 1)[-1]}"
     cached = await cached_artifact(store, "sha256", expected_sha256, identity)

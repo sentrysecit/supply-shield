@@ -38,7 +38,5 @@ docs/stories/
 
 # Pentest private findings (Media/Alta PoCs never committed)
 tests/pentest/private/
-
-# Artifact cache directory (created by Dockerfile, not committed)
 .artifacts/
 
