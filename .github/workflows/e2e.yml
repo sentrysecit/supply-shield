@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -38,5 +39,61 @@ jobs:
         if: failure()
         run: docker compose -f docker-compose.e2e.yml logs --no-color
       - name: Tear down E2E stack
+        if: always()
+        run: docker compose -f docker-compose.e2e.yml down -v
+
+  demo:
+    name: Demo
+    # Runs the final T-1 demo (scripts/demo.py) against the isolated lab and keeps its
+    # transcript. The lab and the demo need Docker and real npm/pip installs, so the job
+    # is skipped on pull_request to spare CI minutes (the e2e job already covers PRs) and
+    # runs on push to main and on manual dispatch. It uses no secret: the lab token is the
+    # public local test token from tests/e2e/env/projects.e2e.yaml, so a fork gets exactly
+    # the same job the base repository gets.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Sync Python environment
+        run: uv sync --locked
+      - name: Start isolated demo lab (Supply-Shield, Verdaccio, pypiserver, mock OSV)
+        run: docker compose -f docker-compose.e2e.yml up -d --build --wait
+      - name: Seed local bait packages
+        run: uv run python tests/e2e/env/seed_baits.py
+      - name: Run the final demo against the isolated lab
+        # `make demo`, with --require-tools so a missing npm or uv fails the job instead of
+        # silently skipping an install step.
+        run: uv run python scripts/demo.py --require-tools
+      - name: Print the transcript in the job log
+        if: always()
+        run: cat .demo/transcript.txt
+      - name: Refuse a transcript that carries the lab token
+        if: always()
+        run: |
+          test -f .demo/transcript.txt
+          test -f .demo/transcript.jsonl
+          ! grep -rE 'ss_e2e_local_token|Bearer ' .demo/transcript.txt .demo/transcript.jsonl
+      - name: Upload the demo transcript
+        # Hidden folders need include-hidden-files: v4.4 and later skip them by default.
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-artifacts
+          path: .demo/
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
+      - name: Collect container logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.e2e.yml logs --no-color
+      - name: Tear down demo lab
         if: always()
         run: docker compose -f docker-compose.e2e.yml down -v
