@@ -45,6 +45,13 @@ def _earliest_upload(files: object) -> datetime | None:
     return min(stamps) if stamps else None
 
 
+def _is_sdist_only(files: object) -> bool:
+    """True si la versión solo publica archivos fuente, sin wheel."""
+    if not isinstance(files, list) or not files:
+        return False
+    return all(isinstance(entry, dict) and entry.get("packagetype") == "sdist" for entry in files)
+
+
 def _maintainers(info: dict[str, object]) -> tuple[Maintainer, ...]:
     """Responsables declarados en ``info``: mantenedor y, si falta, autor."""
     name = info.get("maintainer") or info.get("author")
@@ -81,7 +88,13 @@ def parse_pypi_metadata(name: str, payload: object) -> UpstreamMetadata:
             if not isinstance(version, str):
                 continue
             try:
-                release = PackageRelease(version=version, published_at=_earliest_upload(files))
+                release = PackageRelease(
+                    version=version,
+                    published_at=_earliest_upload(files),
+                    scripts=(
+                        {"sdist-only": "release offers no wheel"} if _is_sdist_only(files) else {}
+                    ),
+                )
             except ValueError:
                 continue
             versions.append(release)
