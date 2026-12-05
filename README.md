@@ -48,6 +48,7 @@ Con `make`, los pasos 2 y 3 son `make install` y el paso 5 es `make run`.
 | `make test`             | `uv run pytest -m "not integration"`                                          | Pruebas unitarias                                        |
 | `make test-integration` | `uv run pytest -m integration`                                                | Pruebas de integración                                   |
 | `make cov`              | `uv run pytest -m "not integration" --cov --cov-report=term-missing --cov-report=xml` | Pruebas unitarias con cobertura (mínimo 80 %)  |
+| `make pentest`          | `uv run pytest tests/pentest -m pentest -q`                                 | Pruebas de pentest (solo local, sin red)               |
 | `make security`         | `uv run bandit -c pyproject.toml -r src` y los dos comandos de auditoría (\*) | Análisis estático de seguridad y auditoría de dependencias |
 | `make check`            | `lint`, `typecheck`, `security` y `cov`, en ese orden                         | Todo lo que valida la CI                                 |
 | `make eval-typosquatting` | `uv run python eval/typosquatting/evaluate.py`                              | Mide el detector de typosquatting y reescribe `docs/results/typosquatting/` |
@@ -65,6 +66,8 @@ uv run pip-audit --requirement requirements-audit.txt --require-hashes --disable
 `requirements-audit.txt` es un archivo temporal ignorado por Git; la única fuente de verdad de las dependencias es `pyproject.toml` + `uv.lock`.
 
 > `make test-integration` termina con "no tests collected" (código 5) mientras `tests/integration/` siga vacío.
+
+> Las pruebas de pentest que reproducen hallazgos Media o Alta viven en `tests/pentest/private/` (ignorado por Git) y no se publican en el repositorio.
 
 **Base de datos.** Con `make up`, el servicio `migrate` del `docker compose` aplica las migraciones antes de arrancar la app, y la app usa la base y Redis del propio compose. Si corres la app fuera de Docker (`make run`), aplica las migraciones a mano cada vez que llegue una nueva a `migrations/versions/`:
 
@@ -204,4 +207,3 @@ Un ADR es un Markdown corto que guarda **por qué** se tomó una decisión de di
 ## Licencia
 
 [MIT](LICENSE)
-  

@@ -60,6 +60,8 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run pytest -m "not integration" --cov --cov-report=term-missing --cov-report=xml
+      - name: Pentest (local only)
+        run: uv run pytest tests/pentest -m pentest -q
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
