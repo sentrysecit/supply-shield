@@ -49,6 +49,7 @@ Con `make`, los pasos 2 y 3 son `make install` y el paso 5 es `make run`.
 | `make test-integration` | `uv run pytest -m integration`                                                | Pruebas de integración                                   |
 | `make cov`              | `uv run pytest -m "not integration" --cov --cov-report=term-missing --cov-report=xml` | Pruebas unitarias con cobertura (mínimo 80 %)  |
 | `make pentest`          | `uv run pytest tests/pentest -m pentest -q`                                 | Pruebas de pentest (solo local, sin red)               |
+| `make demo`             | `uv run python scripts/demo.py`                                             | Demo final contra el laboratorio aislado (necesita Docker)|
 | `make security`         | `uv run bandit -c pyproject.toml -r src` y los dos comandos de auditoría (\*) | Análisis estático de seguridad y auditoría de dependencias |
 | `make check`            | `lint`, `typecheck`, `security` y `cov`, en ese orden                         | Todo lo que valida la CI                                 |
 | `make eval-typosquatting` | `uv run python eval/typosquatting/evaluate.py`                              | Mide el detector de typosquatting y reescribe `docs/results/typosquatting/` |
@@ -68,6 +69,8 @@ uv run pip-audit --requirement requirements-audit.txt --require-hashes --disable
 > `make test-integration` termina con "no tests collected" (código 5) mientras `tests/integration/` siga vacío.
 
 > Las pruebas de pentest que reproducen hallazgos Media o Alta viven en `tests/pentest/private/` (ignorado por Git) y no se publican en el repositorio.
+
+> `make demo` levanta el laboratorio aislado de `docker-compose.e2e.yml` (Verdaccio, pypiserver y mock OSV) y corre la demo final: un paquete limpio se instala con `npm` y con `uv`, y un typosquat, una vulnerabilidad crítica y una versión recién publicada se bloquean. La demo termina mostrando el SBOM del lockfile de prueba y las métricas de decisiones. La salida queda en `.demo/transcript.txt` y `.demo/transcript.jsonl` (este último alimenta `scripts/render_demo_video.py`); el token del laboratorio solo aparece enmascarado. Necesita Docker: sin Docker termina con el código 2.
 
 **Base de datos.** Con `make up`, el servicio `migrate` del `docker compose` aplica las migraciones antes de arrancar la app, y la app usa la base y Redis del propio compose. Si corres la app fuera de Docker (`make run`), aplica las migraciones a mano cada vez que llegue una nueva a `migrations/versions/`:
 
@@ -146,7 +149,7 @@ supply-shield/
 ├── tests/
 │   ├── unit/            # pruebas rápidas, sin red
 │   └── integration/     # pruebas con marker "integration"
-├── scripts/             # utilidades: fetch_popular.py, create_admin_token.py y create_project_token.py
+├── scripts/             # utilidades: fetch_popular.py, create_admin_token.py, create_project_token.py, demo.py y render_demo_video.py
 ├── eval/typosquatting/  # medición del detector de typosquatting: dataset etiquetado y scripts
 ├── migrations/          # migraciones de Alembic
 ├── data/
