@@ -145,9 +145,6 @@ def test_development_and_memory_backend_accept_plain_redis() -> None:
     assert Settings(_env_file=None, environment="production").rate_limit_backend == "memory"
 
 
-# Caché de artefactos en disco y backend de caché (D5-7).
-
-
 def test_cache_settings_defaults() -> None:
     settings = Settings(_env_file=None)
     assert settings.artifact_cache_enabled is False

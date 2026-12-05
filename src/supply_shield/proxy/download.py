@@ -60,8 +60,6 @@ _REDIRECT_STATUS_LOWER = 300
 _REDIRECT_STATUS_UPPER = 400
 _ERROR_STATUS_LOWER = 400
 _IDENTITY = "identity"
-# Algoritmos cuya hex length acepta la caché. ``sha1`` queda fuera a propósito: solo
-# es el último recurso de npm para versiones antiguas (ADR 0014) y no se cachea.
 _CACHEABLE_ALGORITHMS: dict[str, int] = {"sha256": 64, "sha512": 128}
 _HEX_DIGITS = frozenset("0123456789abcdef")
 _log = structlog.get_logger(__name__)

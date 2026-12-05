@@ -247,9 +247,6 @@ async def _serve_tarball(
             refused = PackageRef.of(Ecosystem.NPM, package, tarball.version)
             return blocked_response(refused, decision)
         action = DecisionAction.ALLOW if decision is None else decision.action
-        # La decisión ya está tomada: recién ahora se consulta la caché. Un acierto
-        # nunca puede saltarse un bloqueo, y la entrada solo se sirve a la
-        # identidad que esta decisión acaba de cubrir.
         identity = f"{PackageRef.of(Ecosystem.NPM, package, tarball.version).identity}:{filename}"
         algorithm = tarball.digest.algorithm
         digest = tarball.digest.hex

@@ -36,16 +36,12 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
-# Tamaño de cada trozo leído o escrito: acota la memoria aunque el artefacto ocupe GiB.
 CHUNK_BYTES = 64 * 1024
 
-# Digest que se pueden cachear. ``sha1`` queda fuera a propósito: solo es el
-# último recurso de npm para versiones antiguas (ADR 0014) y no se cachea.
 _DIGEST_HEX_CHARS = {"sha256": 64, "sha512": 128}
 _HEX_DIGITS = frozenset("0123456789abcdef")
 _TMP_DIRNAME = ".tmp"
 _SIDECAR_SUFFIX = ".ids"
-# Una identidad más larga que esto no se puede registrar en el sidecar.
 _MAX_IDENTITY_CHARS = 1024
 
 
@@ -229,7 +225,6 @@ class ArtifactWriter:
         entry = self._store._entry_path(self._key)
         stored = self._store._entry_size(entry)
         if stored:
-            # El mismo contenido ya está publicado: esta descarga solo amplía identidades.
             self._discard_temporary()
             return False
         charge = self._size - stored
@@ -249,8 +244,6 @@ class ArtifactWriter:
         identities = await asyncio.to_thread(self._store._read_identities, self._key)
         if self._identity in identities:
             return
-        # Las identidades se reescriben escapadas: el sidecar siempre guarda líneas
-        # codificadas, así que ninguna identidad se corrompe al releerla.
         encoded = frozenset(_encode_identity(line) for line in identities)
         try:
             await asyncio.to_thread(self._write_sidecar, encoded | {self._encoded_identity})
