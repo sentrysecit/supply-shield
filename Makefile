@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install run lint format typecheck test test-integration cov security check eval-typosquatting up down clean
+.PHONY: help install run lint format typecheck test test-integration cov security check eval-typosquatting up down clean pentest
 
 AUDIT_REQUIREMENTS := requirements-audit.txt
 
@@ -29,6 +29,9 @@ test: ## Run unit tests
 
 test-integration: ## Run integration tests
 	uv run pytest -m integration
+
+pentest: ## Run the pentest cases (local, no network)
+	uv run pytest tests/pentest -m pentest -q
 
 cov: ## Run unit tests with coverage (fails under 80%)
 	uv run pytest -m "not integration" --cov --cov-report=term-missing --cov-report=xml
