@@ -40,3 +40,4 @@ docs/stories/
 tests/pentest/private/
 
 .artifacts/
+.demo/
