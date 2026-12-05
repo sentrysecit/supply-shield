@@ -20,7 +20,12 @@ from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.request_context import RequestContext
 from supply_shield.metrics import record_rejection
 from supply_shield.proxy.dependencies import get_upstream_client
-from supply_shield.proxy.download import verified_response
+from supply_shield.proxy.download import (
+    cached_artifact,
+    cached_response,
+    download_writer,
+    verified_response,
+)
 from supply_shield.proxy.enforcement import (
     DECISION_HEADER,
     EnforcementTarget,
@@ -220,6 +225,9 @@ async def _serve_tarball(
         record_rejection("path_traversal", value=filename, ecosystem="npm", project=project)
         return _error("invalid tarball filename", status.HTTP_400_BAD_REQUEST)
     _log.info("npm.tarball.request", package=package, filename=filename, project=project)
+    store = getattr(request.app.state, "artifact_store", None)
+    identity: str | None = None
+    writer = None
     try:
         tarball = await resolve_tarball(proxy.client, package, filename, proxy.settings)
         decisions = await decide_versions(
@@ -238,8 +246,27 @@ async def _serve_tarball(
             )
             refused = PackageRef.of(Ecosystem.NPM, package, tarball.version)
             return blocked_response(refused, decision)
-        download = await open_tarball(proxy.client, tarball, proxy.settings)
+        action = DecisionAction.ALLOW if decision is None else decision.action
+        # La decisión ya está tomada: recién ahora se consulta la caché. Un acierto
+        # nunca puede saltarse un bloqueo, y la entrada solo se sirve a la
+        # identidad que esta decisión acaba de cubrir.
+        identity = f"{PackageRef.of(Ecosystem.NPM, package, tarball.version).identity}:{filename}"
+        algorithm = tarball.digest.algorithm
+        digest = tarball.digest.hex
+        cached = await cached_artifact(store, algorithm, digest, identity)
+        if cached is not None:
+            _log.info(
+                "npm.tarball.cache_hit",
+                package=package,
+                filename=filename,
+                project=project,
+            )
+            return cached_response(cached, headers={DECISION_HEADER: action.value})
+        writer = download_writer(store, algorithm, digest, identity)
+        download = await open_tarball(proxy.client, tarball, proxy.settings, writer=writer)
     except _HANDLED_ERRORS as error:
+        if writer is not None:
+            await writer.abort()
         return _upstream_error(
             error,
             "npm.tarball.upstream_error",
@@ -247,7 +274,6 @@ async def _serve_tarball(
             filename=filename,
             project=project,
         )
-    action = DecisionAction.ALLOW if decision is None else decision.action
     on_verified = make_verified_recorder(
         request.app,
         proxy.context,
