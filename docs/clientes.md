@@ -232,6 +232,13 @@ export UV_INDEX_SUPPLY_SHIELD_PASSWORD="<tu-token-de-proyecto>"
 uv sync --locked
 ```
 
+> **Migración de un `uv.lock` existente:** `uv.lock` guarda la fuente del índice y las URLs de descarga de wheels/sdists (por defecto `https://pypi.org/simple` y `files.pythonhosted.org`). Si cambias `UV_DEFAULT_INDEX` al proxy sin actualizar el lockfile, `uv sync --locked` fallará indicando que el lockfile está desactualizado (*"lockfile needs to be updated"*) o descargará los artefactos directamente desde `files.pythonhosted.org`, saltándose el proxy. Al adoptar Supply-Shield en un repositorio existente, regenera primero el lockfile contra el proxy y haz commit del `uv.lock` actualizado:
+>
+> ```bash
+> export UV_DEFAULT_INDEX="https://backend:${SUPPLY_SHIELD_TOKEN}@proxy.example.com/pypi/simple"
+> uv lock
+> ```
+
 ### `poetry`
 
 Registra Supply-Shield como fuente primaria en `pyproject.toml` (para que no consulte PyPI directo por defecto):
@@ -266,6 +273,8 @@ Configura las credenciales según el entorno:
   poetry install --no-interaction
   ```
 
+> **Migración de un `poetry.lock` existente:** tras añadir la fuente `primary` de Supply-Shield en `pyproject.toml` en un repositorio que ya tenía `poetry.lock` generado contra PyPI, ejecuta `poetry lock` (con las credenciales configuradas) y haz commit del lockfile actualizado para que Poetry resuelva e instale todos los paquetes a través del proxy.
+
 ---
 
 ## Escaneo de lockfiles (`supply-shield scan` y API)
@@ -282,13 +291,37 @@ Además de proteger cada instalación en tiempo real a través del proxy, Supply
 
 > **Nota sobre `yarn.lock`:** el parser de `supply-shield scan` no soporta `yarn.lock` todavía. Los proyectos con Yarn quedan protegidos al instalar a través del proxy (`npmRegistryServer` / `.npmrc`).
 
-### Desde la terminal con el CLI
+### En CI: vía API HTTP `POST /api/v1/scan` (recomendado)
+
+En pipelines de repositorios consumidores, el camino recomendado es enviar el lockfile al endpoint `POST /api/v1/scan` del servidor Supply-Shield:
+
+```bash
+curl -sfS \
+  -X POST "$PROXY_URL/api/v1/scan?filename=uv.lock" \
+  -H "Authorization: Bearer $SUPPLY_SHIELD_TOKEN" \
+  -H "X-Build-Id: ${GITHUB_RUN_ID:-local}" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @uv.lock \
+  -o supply-shield-report.json
+jq -e '.blocked == false' supply-shield-report.json
+```
+
+Usar la API HTTP garantiza que el escaneo en CI refleje exactamente lo que decide el proxy:
+
+- Aplica el mismo `config/policy.yaml` del servidor (incluidas las reglas por proyecto).
+- Ejecuta todos los analizadores configurados, incluido el detector de typosquatting con las listas reales (`data/popular` y `allowlist.yaml`).
+- Respeta las excepciones temporales aprobadas en la base de datos de administración.
+- Persiste el SBOM CycloneDX y las decisiones asociadas al `X-Build-Id`.
+
+La respuesta JSON incluye `sbom`, `results`, `blocked` (`true`/`false`) y `stored`. Con `jq -e '.blocked == false'` el job falla si algún paquete queda bloqueado.
+
+### Alternativa local con el CLI (`supply-shield scan`)
 
 ```bash
 supply-shield scan package-lock.json --project frontend
 ```
 
-Para consumir la salida en CI o guardar el SBOM como artefacto, usa `--format json`:
+Para consumir la salida en JSON o guardar el SBOM como artefacto, usa `--format json`:
 
 ```bash
 supply-shield scan uv.lock --project backend --format json > supply-shield-report.json
@@ -302,23 +335,13 @@ Códigos de salida de `supply-shield scan`:
 | `1` | Al menos un paquete fue bloqueado por la política (falla el paso de CI). |
 | `2` | El archivo no existe, el formato no es válido o falló el parseo del lockfile. |
 
-El CLI carga `config/policy.yaml` (configurable vía `SUPPLY_SHIELD_POLICY_FILE`) y, si `SUPPLY_SHIELD_DATABASE_URL` es alcanzable, también suma las excepciones vigentes creadas por la API de administración.
-
-### Alternativa vía API HTTP (`POST /api/v1/scan`)
-
-Si tu pipeline no instala el CLI localmente, puedes enviar el lockfile directamente al servidor Supply-Shield:
-
-```bash
-curl -sfS \
-  -X POST "$PROXY_URL/api/v1/scan?filename=uv.lock" \
-  -H "Authorization: Bearer $SUPPLY_SHIELD_TOKEN" \
-  -H "X-Build-Id: ${GITHUB_RUN_ID:-local}" \
-  -H "Content-Type: application/octet-stream" \
-  --data-binary @uv.lock \
-  -o supply-shield-report.json
-```
-
-La respuesta JSON incluye `sbom`, `results`, `blocked` (`true`/`false`) y `stored`. En CI puedes fallar el job si `blocked` es `true` (por ejemplo con `jq -e '.blocked == false' supply-shield-report.json`).
+> **Limitaciones del CLI fuera del repositorio de Supply-Shield:** `supply-shield scan` busca por defecto `config/policy.yaml`, `data/popular` y `data/typosquatting/allowlist.yaml` en el directorio de trabajo actual. Si se ejecuta en un repositorio consumidor sin esos archivos:
+>
+> - Cae a la política de fábrica `Policy()` (ignora personalizaciones y reglas por proyecto de tu servidor).
+> - Desactiva el detector de typosquatting al no encontrar las listas de paquetes populares.
+> - Sin acceso a `SUPPLY_SHIELD_DATABASE_URL`, omite las excepciones aprobadas (tras un timeout de 5 s), por lo que puede bloquear paquetes que el proxy sí permite.
+>
+> Si decides usar el CLI en lugar de `POST /api/v1/scan`, apunta explícitamente a los mismos archivos y base de datos del servidor mediante `SUPPLY_SHIELD_POLICY_FILE`, `SUPPLY_SHIELD_POPULAR_PACKAGES_DIR`, `SUPPLY_SHIELD_TYPOSQUATTING_ALLOWLIST_FILE` y `SUPPLY_SHIELD_DATABASE_URL`.
 
 ---
 
@@ -326,9 +349,9 @@ La respuesta JSON incluye `sbom`, `results`, `blocked` (`true`/`false`) y `store
 
 El archivo [`examples/github-actions.yml`](../examples/github-actions.yml) contiene un workflow completo de referencia listo para copiar a `.github/workflows/supply-shield.yml` en un repositorio consumidor. Incluye:
 
-- Un job de **Node.js** que configura `.npmrc` contra el proxy, ejecuta `npm ci` (con alternativa comentada para `pnpm`) y corre `supply-shield scan package-lock.json`.
-- Un job de **Python** que configura `uv` contra el proxy (con alternativa comentada para `pip`), instala dependencias y corre `supply-shield scan uv.lock`.
-- Subida del reporte/SBOM JSON como artefacto de GitHub Actions y alternativa comentada con `POST /api/v1/scan`.
+- Un job de **Node.js** que configura `.npmrc` contra el proxy, ejecuta `npm ci` (con alternativa comentada para `pnpm`) y escanea `package-lock.json` mediante `POST /api/v1/scan` (con alternativa comentada para el CLI).
+- Un job de **Python** que configura `uv` contra el proxy (con alternativa comentada para `pip`), ejecuta `uv sync --locked --no-cache` (requiere haber regenerado `uv.lock` contra el proxy) y escanea `uv.lock` mediante `POST /api/v1/scan` (con alternativa comentada para el CLI).
+- Subida del reporte/SBOM JSON como artefacto de GitHub Actions y registro del `X-Build-Id` con `${GITHUB_RUN_ID}`.
 
 ### Secretos y variables que debes definir en tu repositorio de GitHub
 
@@ -399,6 +422,19 @@ Si quieres probar la guía completa en tu máquina antes de apuntar un proyecto 
 
 4. **Prueba el escaneo de un lockfile:**
 
+   Vía API HTTP del proxy (recomendado en repositorios consumidores):
+
+   ```bash
+   curl -sfS \
+     -X POST "http://127.0.0.1:8000/api/v1/scan?filename=package-lock.json" \
+     -H "Authorization: Bearer ${SUPPLY_SHIELD_TOKEN}" \
+     -H "X-Build-Id: local-smoke" \
+     -H "Content-Type: application/octet-stream" \
+     --data-binary @/tmp/ss-npm-test/package-lock.json | jq '{blocked, stored, count: (.results | length)}'
+   ```
+
+   O desde el repositorio de Supply-Shield (donde existen `config/policy.yaml` y `data/`):
+
    ```bash
    uv run supply-shield scan /tmp/ss-npm-test/package-lock.json --project demo
    ```
@@ -411,6 +447,8 @@ Si quieres probar la guía completa en tu máquina antes de apuntar un proyecto 
 | --- | --- | --- |
 | `401 Unauthorized` al descargar tarballs en `npm`/`pnpm` | La ruta en `//<host>/npm/:_authToken` no coincide con `SUPPLY_SHIELD_PROXY_BASE_URL` o falta `always-auth=true`. | Verifica que `registry=` y `SUPPLY_SHIELD_PROXY_BASE_URL` usen el mismo host y puerto, y añade `always-auth=true` en `.npmrc`. |
 | `npm` o `pip` instalan una versión que debería estar bloqueada | Están leyendo su caché local o `package-lock.json` apunta todavía a `registry.npmjs.org`. | Prueba con `--prefer-online` / `--no-cache-dir` y verifica que las URLs `resolved` del lockfile pasen por el proxy. |
+| `uv sync --locked` falla (*"lockfile needs to be updated"*) o `uv`/`poetry` descargan directo desde `files.pythonhosted.org` | `uv.lock` o `poetry.lock` se generó previamente contra `pypi.org` y guarda esa fuente/URLs. | Regenera el lockfile contra el proxy (`uv lock` con `UV_DEFAULT_INDEX` apuntando al proxy, o `poetry lock` con la fuente `primary`) y haz commit del archivo actualizado. |
+| `supply-shield scan` en CI no coincide con el proxy (no detecta typosquatting, ignora reglas por proyecto o bloquea excepciones aprobadas) | El CLI corrió en el repo consumidor sin `config/policy.yaml`, `data/popular`, `allowlist.yaml` ni acceso a `SUPPLY_SHIELD_DATABASE_URL`. | Usa `POST /api/v1/scan` en CI (camino por defecto en `examples/github-actions.yml`) o configura las variables `SUPPLY_SHIELD_POLICY_FILE`, `SUPPLY_SHIELD_POPULAR_PACKAGES_DIR`, `SUPPLY_SHIELD_TYPOSQUATTING_ALLOWLIST_FILE` y `SUPPLY_SHIELD_DATABASE_URL`. |
 | Yarn Berry rechaza `http://127.0.0.1:8000/npm` | Yarn v2+ bloquea registros HTTP por defecto. | Usa HTTPS en entornos compartidos o añade `127.0.0.1` a `unsafeHttpWhitelist` en `.yarnrc.yml` solo para local. |
 | `pip` avisa que el host no es confiable (`--trusted-host`) | El proxy local corre por HTTP en lugar de HTTPS. | En local añade `PIP_TRUSTED_HOST=127.0.0.1`; en producción sirve Supply-Shield detrás de TLS (`https://`). |
 | `supply-shield scan` devuelve código `2` | Formato de lockfile no soportado (p. ej. `yarn.lock`) o archivo dañado. | Comprueba que el nombre coincide con uno de los 5 lockfiles soportados y que el archivo es válido. |
