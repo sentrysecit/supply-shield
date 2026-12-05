@@ -8,5 +8,7 @@
 !data/typosquatting/
 !alembic.ini
 !migrations/
+# Artifact cache: never baked into the image; it lives on a named volume.
+.artifacts/
 **/__pycache__/
 **/*.py[cod]
