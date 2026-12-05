@@ -53,3 +53,13 @@ class ObservedCache:
     async def invalidate_advisory(self, advisory_id: str) -> int:
         """Descarta lo etiquetado con este aviso."""
         return await self._inner.invalidate_advisory(advisory_id)
+
+    async def close(self) -> None:
+        """Cierra el almacén de debajo cuando tiene un ``close``.
+
+        Los backends sin conexiones persistentes (memoria) no tienen ``close``,
+        así que esta operación es un no-op para ellos y delega en Redis.
+        """
+        inner_close = getattr(self._inner, "close", None)
+        if inner_close is not None:
+            await inner_close()

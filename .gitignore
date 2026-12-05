@@ -38,3 +38,5 @@ docs/stories/
 
 # Pentest private findings (Media/Alta PoCs never committed)
 tests/pentest/private/
+
+.artifacts/

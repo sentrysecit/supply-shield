@@ -10,11 +10,14 @@ guarda cuál es esa política en cada momento y la cambia sin reiniciar:
 Cada cambio construye una ``Policy`` nueva e inmutable y la publica de una vez, así
 que una evaluación en curso nunca ve una política a medio armar. ``revision`` sube
 en cada cambio: quien cachee decisiones (D3-6) debe incluirla en la clave para que
-una excepción nueva se note en la petición siguiente.
+una excepción nueva se note en la petición siguiente. ``fingerprint`` es un hash
+estable del contenido de la política (base + excepciones dinámicas), idéntico entre
+procesos que cargan lo mismo, para usar como clave de caché compartida.
 """
 
 import asyncio
 import hashlib
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,6 +58,7 @@ class PolicyHolder:
         self._dynamic: dict[UUID, PolicyException] = {}
         self._revision = 0
         self._current = base
+        self._fingerprint = self._compute_fingerprint()
         self.lock = asyncio.Lock()
 
     @property
@@ -76,6 +80,15 @@ class PolicyHolder:
     def revision(self) -> int:
         """Contador que sube con cada cambio de la política efectiva."""
         return self._revision
+
+    @property
+    def fingerprint(self) -> str:
+        """Huella estable de la política efectiva (base + excepciones dinámicas).
+
+        Los primeros 16 caracteres hex de SHA256 sobre una serialización canónica.
+        Idéntico en cualquier proceso que cargue el mismo contenido.
+        """
+        return self._fingerprint
 
     @property
     def dynamic_exceptions(self) -> Mapping[UUID, PolicyException]:
@@ -118,6 +131,22 @@ class PolicyHolder:
         exceptions = self._base.exceptions + tuple(self._dynamic.values())
         self._current = self._base.model_copy(update={"exceptions": exceptions})
         self._revision += 1
+        self._fingerprint = self._compute_fingerprint()
+
+    def _compute_fingerprint(self) -> str:
+        """Calcula el fingerprint canónico de la política actual."""
+        base_dict = self._base.model_dump(mode="json", exclude_none=True)
+        base_json = json.dumps(base_dict, separators=(",", ":"), sort_keys=True)
+        dynamic_items = sorted(
+            (
+                (str(k), v.model_dump(mode="json", exclude_none=True))
+                for k, v in self._dynamic.items()
+            ),
+            key=lambda x: x[0],
+        )
+        dynamic_json = json.dumps(dynamic_items, separators=(",", ":"), sort_keys=True)
+        combined = base_json + "|" + dynamic_json
+        return hashlib.sha256(combined.encode()).hexdigest()[:16]
 
 
 def read_policy_file(path: Path, *, now: datetime | None = None) -> tuple[Policy, PolicySource]:
