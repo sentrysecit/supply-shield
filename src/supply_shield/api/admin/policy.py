@@ -10,6 +10,7 @@ from supply_shield.api.admin.dependencies import AdminConfig, get_admin_config, 
 from supply_shield.api.admin.schemas import ErrorDetail, PolicyView
 from supply_shield.policy.holder import PolicyHolder, read_policy_file
 from supply_shield.policy.loader import PolicyLoadError
+from supply_shield.proxy.enforcement import clear_decision_cache
 
 _logger = structlog.get_logger(__name__)
 
@@ -62,6 +63,7 @@ async def reload_policy(
                 detail=f"La política no es válida; sigue activa la anterior. {exc}",
             ) from exc
         holder.replace_base(policy, source)
+        await clear_decision_cache(request.app)
     _logger.info(
         "admin.policy_reloaded",
         sha256=source.sha256,

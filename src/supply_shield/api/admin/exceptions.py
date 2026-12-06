@@ -40,6 +40,7 @@ from supply_shield.db.repository import (
     ExceptionStatus,
 )
 from supply_shield.policy.holder import PolicyHolder
+from supply_shield.proxy.enforcement import flush_policy_decisions
 
 _logger = structlog.get_logger(__name__)
 
@@ -120,6 +121,7 @@ async def create_exception(  # noqa: PLR0913 - dependencias inyectadas por FastA
     async with holder.lock:
         record = await repository.create_exception(draft)
         holder.put_exception(record.id, policy_exception)
+    await flush_policy_decisions(request.app, [policy_exception])
     _logger.info(
         "admin.exception_created",
         exception_id=str(record.id),
@@ -209,6 +211,7 @@ async def revoke_exception(  # noqa: PLR0913 - dependencias inyectadas por FastA
     """
     revocation = ExceptionRevocation(revoked_by=body.revoked_by, reason=body.reason)
     async with holder.lock:
+        stale = holder.dynamic_exceptions.get(exception_id)
         try:
             record = await repository.revoke_exception(exception_id, revocation)
         except ExceptionNotFoundError as exc:
@@ -216,10 +219,14 @@ async def revoke_exception(  # noqa: PLR0913 - dependencias inyectadas por FastA
         except ExceptionAlreadyRevokedError as exc:
             # Por si otra réplica la revocó y este proceso aún no refrescó.
             holder.remove_exception(exception_id)
+            if stale is not None:
+                await flush_policy_decisions(request.app, [stale])
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="La excepción ya estaba revocada."
             ) from exc
         holder.remove_exception(record.id)
+    if stale is not None:
+        await flush_policy_decisions(request.app, [stale])
     _logger.info(
         "admin.exception_revoked",
         exception_id=str(record.id),
