@@ -46,6 +46,8 @@ COPY data/typosquatting ./data/typosquatting
 COPY alembic.ini ./
 COPY migrations ./migrations
 
+RUN mkdir -p /var/lib/supply-shield/artifacts && chown app:app /var/lib/supply-shield/artifacts
+
 USER app
 EXPOSE 8000
 

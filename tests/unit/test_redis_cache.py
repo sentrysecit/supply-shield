@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from supply_shield.cache.protocol import CacheKind
-from supply_shield.cache.redis import RedisCache
+from supply_shield.cache.redis import CacheInvalidationError, RedisCache
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem
 from supply_shield.core.package_ref import PackageRef
@@ -138,3 +139,56 @@ async def test_close_closes_client(cache: RedisCache) -> None:
     """close cierra el cliente Redis."""
     await cache.close()
     cache._client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_clear_scans_and_deletes_the_matching_kind(cache: RedisCache) -> None:
+    """clear(kind) escanea por prefijo y borra solo las claves de ese tipo."""
+    client = cast(Any, cache._client)
+
+    async def fake_scan_iter(match: str) -> AsyncIterator[str]:
+        if match.startswith("decision:"):
+            for key in ("decision:demo:npm:a:1.0.0", "decision:demo:npm:b:2.0.0"):
+                yield key
+
+    client.scan_iter = fake_scan_iter
+    client.delete = AsyncMock(return_value=2)
+
+    removed = await cache.clear(CacheKind.DECISIONS)
+
+    assert removed == _TWO_KEYS
+    args, _ = client.delete.call_args
+    assert set(args) == {"decision:demo:npm:a:1.0.0", "decision:demo:npm:b:2.0.0"}
+
+
+@pytest.mark.asyncio
+async def test_clear_returns_zero_when_nothing_matches(cache: RedisCache) -> None:
+    """clear sin claves que borrar devuelve 0."""
+    client = cast(Any, cache._client)
+
+    async def fake_scan_iter(match: str) -> AsyncIterator[str]:
+        keys: tuple[str, ...] = ()
+        for key in keys:
+            yield key
+
+    client.scan_iter = fake_scan_iter
+
+    assert await cache.clear(CacheKind.DECISIONS) == 0
+    client.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_clear_fails_closed_when_redis_fails(cache: RedisCache) -> None:
+    """Una caída de Redis durante clear se registra y falla cerrado."""
+    client = cast(Any, cache._client)
+
+    async def broken_scan_iter(match: str) -> AsyncIterator[str]:
+        keys: tuple[str, ...] = ()
+        for key in keys:
+            yield key
+        raise ConnectionError("redis down")
+
+    client.scan_iter = broken_scan_iter
+
+    with pytest.raises(CacheInvalidationError):
+        await cache.clear(CacheKind.DECISIONS)

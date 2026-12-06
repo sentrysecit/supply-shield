@@ -9,10 +9,13 @@ services:
       # Inside the compose network the other services are reached by name
       SUPPLY_SHIELD_DATABASE_URL: postgresql+asyncpg://supply_shield:supply_shield@db:5432/supply_shield
       SUPPLY_SHIELD_REDIS_URL: redis://redis:6379/0
+      SUPPLY_SHIELD_ARTIFACT_CACHE_ENABLED: "true"
+      SUPPLY_SHIELD_ARTIFACTS_DIR: /var/lib/supply-shield/artifacts
     volumes:
       # Projects and policy are deployment configuration, mounted read-only: the
       # admin API reloads config/policy.yaml from here without rebuilding the image.
       - ./config:/app/config:ro
+      - artifacts_data:/var/lib/supply-shield/artifacts
     ports:
       - "8000:8000"
     depends_on:
@@ -81,3 +84,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  artifacts_data:

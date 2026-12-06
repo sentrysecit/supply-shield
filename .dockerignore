@@ -8,5 +8,6 @@
 !data/typosquatting/
 !alembic.ini
 !migrations/
+.artifacts/
 **/__pycache__/
 **/*.py[cod]

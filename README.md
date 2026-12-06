@@ -172,6 +172,16 @@ supply-shield/
 
 Toda la configuración se lee de variables de entorno con prefijo `SUPPLY_SHIELD_` (o de un archivo `.env` local). Consulta [.env.example](.env.example) para ver la lista completa.
 
+### Caché de artefactos
+
+Tres variables controlan la caché de artefactos:
+
+| Variable | Valor en compose | Significado |
+| --- | --- | --- |
+| `SUPPLY_SHIELD_ARTIFACT_CACHE_ENABLED` | `"true"` | Activa la caché de contenido dirigida en disco (streaming, verificación de hash antes de servir, tope de bytes sin evicción). |
+| `SUPPLY_SHIELD_ARTIFACTS_DIR` | `/var/lib/supply-shield/artifacts` | Directorio donde se guardan los artefactos en caché. Es escribible por el usuario `app` no root. |
+| `SUPPLY_SHIELD_CACHE_BACKEND` | (no definido) | Se deja sin definir: el entorno de producción requiere `rediss://` con contraseña, así que la caché de decisión permanece en memoria salvo que se configure explícitamente. |
+
 ## Documentación
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): flujo de trabajo, convenciones de commits y Definition of Done.
@@ -208,4 +218,3 @@ Un ADR es un Markdown corto que guarda **por qué** se tomó una decisión de di
 ## Licencia
 
 [MIT](LICENSE)
-  
