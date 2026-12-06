@@ -197,16 +197,20 @@ class UpstreamDownload:
         La comparación del digest corre antes que esta llamada, así que un cuerpo
         manipulado nunca queda guardado ni se devuelve como acierto de caché.
         """
-        writer, self._writer = self._writer, None
+        writer = self._writer
         if writer is None:
             return
         try:
-            await writer.commit()
+            await asyncio.shield(writer.commit())
         except OSError as error:
             _log.warning("artifact_cache.commit_failed", reason=type(error).__name__)
             await writer.abort()
+            self._writer = None
             return
+        except asyncio.CancelledError:
+            raise
         self._writer_committed = True
+        self._writer = None
 
     @property
     def writer_committed(self) -> bool:

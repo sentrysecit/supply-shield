@@ -13,14 +13,16 @@ import hashlib
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 import structlog
 from structlog.testing import LogCapture
 from structlog.typing import EventDict
 
 from supply_shield.cache import artifacts as artifacts_module
-from supply_shield.cache.artifacts import CHUNK_BYTES, ArtifactStore
+from supply_shield.cache.artifacts import CHUNK_BYTES, ArtifactStore, ArtifactWriter
 from supply_shield.config import Settings
+from supply_shield.proxy.download import UpstreamDownload
 
 _IDENTITY = "npm:@scope/pkg/-/pkg-1.0.0.tgz"
 _OTHER_IDENTITY = "npm:@scope/other/-/other-2.0.0.tgz"
@@ -457,3 +459,98 @@ async def test_discard_after_a_failed_unlink_keeps_the_true_disk_usage(
     assert entry.exists()
     assert entry.stat().st_size == 200
     assert store._occupied() == 200
+
+
+async def test_commit_cancelled_mid_publish_releases_reservation_and_temp(
+    store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelación durante ``commit`` libera la reserva y limpia el temporal."""
+    data = b"commit-cancel-test" * 100
+    key = sha256_key(data)
+    identity = "npm:test:cancel-1.0.0.tgz"
+
+    async def cancelling_publish(self: ArtifactWriter) -> bool:
+        handle = self._handle
+        if handle is not None:
+            await asyncio.to_thread(handle.close)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(ArtifactWriter, "_publish", cancelling_publish)
+
+    writer = store.open_writer(key, identity)
+    await writer.write(data)
+    assert writer._reserved == len(data)
+    assert store._inflight_bytes == len(data)
+
+    with pytest.raises(asyncio.CancelledError):
+        await writer.commit()
+
+    assert store._inflight_bytes == 0
+    assert writer._reserved == 0
+    assert not writer._published
+
+    await writer.abort()
+    assert store._inflight_bytes == 0
+    leftovers = list(store._tmp_dir().glob("*.tmp")) if store._tmp_dir().exists() else []
+    assert leftovers == []
+
+
+async def test_reserve_scan_error_is_swallowed(
+    store: ArtifactStore, logs: list[EventDict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OSError durante _scan en _try_reserve no escapa del writer."""
+    data = b"reserve-scan-error"
+    key = sha256_key(data)
+    identity = "npm:test:scan-error-1.0.0.tgz"
+
+    def explode_scan(self: ArtifactStore) -> int:
+        raise OSError("permission denied during rglob")
+
+    monkeypatch.setattr(ArtifactStore, "_scan", explode_scan)
+
+    writer = store.open_writer(key, identity)
+    await writer.write(data)
+    await writer.commit()
+    await writer.abort()
+
+    assert writer._failed
+    assert store._inflight_bytes == 0
+    failed = [e for e in logs if e["event"] == "artifact_cache.write_failed"]
+    assert any(e.get("operation") == "reserve" for e in failed)
+    leftovers = list(store._tmp_dir().glob("*.tmp")) if store._tmp_dir().exists() else []
+    assert leftovers == []
+
+
+async def test_download_cancel_during_commit_keeps_writer_ownership(
+    store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelación durante commit mantiene escritor, libera inflight y limpia temp."""
+    data = b"download-cancel-commit" * 50
+    key = sha256_key(data)
+    identity = "npm:test:download-cancel-1.0.0.tgz"
+
+    async def cancelling_commit(self: ArtifactWriter) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(ArtifactWriter, "commit", cancelling_commit)
+
+    writer = store.open_writer(key, identity)
+    await writer.write(data)
+    assert writer._reserved == len(data)
+    assert store._inflight_bytes == len(data)
+
+    url = httpx.URL("https://example.com/artifact.tgz")
+    request = httpx.Request("GET", url)
+    response = httpx.Response(200, request=request)
+    settings = Settings(_env_file=None)
+    download = UpstreamDownload(response, url, None, "sha256", settings, writer=writer)
+
+    with pytest.raises(asyncio.CancelledError):
+        await download._commit_writer()
+
+    assert download._writer is not None
+    await download.abort_writer()
+
+    assert store._inflight_bytes == 0
+    leftovers = list(store._tmp_dir().glob("*.tmp")) if store._tmp_dir().exists() else []
+    assert leftovers == []
