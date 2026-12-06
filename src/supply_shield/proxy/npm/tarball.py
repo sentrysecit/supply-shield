@@ -10,7 +10,7 @@ from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.download import UpstreamDownload, open_upstream_download
 
-if TYPE_CHECKING:  # solo para tipar: el escritor lo abre la ruta
+if TYPE_CHECKING:
     from supply_shield.cache.artifacts import ArtifactWriter
 from supply_shield.proxy.npm.packument import (
     ExpectedDigest,

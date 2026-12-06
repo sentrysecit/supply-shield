@@ -103,14 +103,20 @@ def _decode_identity(line: str) -> str:
 class VerifiedArtifact:
     """Artefacto ya verificado contra su digest, abierto y listo para servirse."""
 
-    def __init__(self, handle: BinaryIO, size: int) -> None:
+    def __init__(self, handle: BinaryIO, size: int, digest: str | None = None) -> None:
         self._handle = handle
         self._size = size
+        self._digest = digest
 
     @property
     def size(self) -> int:
         """Bytes del artefacto, contados durante la verificación."""
         return self._size
+
+    @property
+    def digest(self) -> str | None:
+        """Digest verificado ``<algoritmo>:<hex>`` del artefacto."""
+        return self._digest
 
     async def iter_chunks(self) -> AsyncIterator[bytes]:
         """Lee el artefacto en trozos de :data:`CHUNK_BYTES` desde el handle abierto.
@@ -336,7 +342,7 @@ class ArtifactStore:
             return None
         if hasher.hexdigest() == parsed.digest:
             await asyncio.to_thread(handle.seek, 0)
-            return VerifiedArtifact(handle, seen)
+            return VerifiedArtifact(handle, seen, digest=f"{parsed.algorithm}:{parsed.digest}")
         _log.warning(
             "artifact_cache.integrity_mismatch",
             operation="verify",
