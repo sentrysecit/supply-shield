@@ -1,6 +1,18 @@
 """Claves de caché estables, reutilizables por un backend Redis posterior."""
 
+from supply_shield.cache.protocol import CacheKind
 from supply_shield.core.package_ref import PackageRef
+
+_PREFIX_BY_KIND: dict[CacheKind, str] = {
+    CacheKind.METADATA: "metadata:",
+    CacheKind.FINDINGS: "findings:",
+    CacheKind.DECISIONS: "decision:",
+}
+
+
+def prefix_for(kind: CacheKind) -> str:
+    """Prefijo con el que empiezan las claves de ``kind``."""
+    return _PREFIX_BY_KIND[kind]
 
 
 def _version_part(package: PackageRef) -> str:
