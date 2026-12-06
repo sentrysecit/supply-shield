@@ -3,6 +3,7 @@
 import base64
 import hashlib
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -25,6 +26,7 @@ from supply_shield.proxy.enforcement import (
     DECISION_HEADER,
     EnforcementTarget,
     blocked_versions,
+    decide_versions,
     drop_blocked_npm_versions,
     evaluate_versions,
     newest_version,
@@ -188,6 +190,33 @@ def test_dropping_a_blocked_latest_points_at_the_newest_allowed() -> None:
     assert isinstance(tags, dict)
     assert tags["latest"] == "1.0.0"
     assert "beta" in tags
+
+
+async def test_metadata_evaluation_is_capped_at_500_unique_versions() -> None:
+    calls = 0
+
+    class _Counts:
+        rule = "install_scripts"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal calls
+            del package, context
+            calls += 1
+            return []
+
+    app = SimpleNamespace(state=SimpleNamespace(analyzers=(_Counts(),)))
+    settings = Settings.model_validate({"_env_file": None})
+    versions = tuple(f"{number}.0.0" for number in range(1, 3001))
+
+    decisions = await decide_versions(
+        app,
+        settings,
+        None,
+        EnforcementTarget(Ecosystem.NPM, "left-pad", versions, _CONTEXT),
+    )
+
+    assert calls == 500
+    assert tuple(decisions) == versions[:500]
 
 
 async def test_a_block_is_stored_and_an_allow_is_not() -> None:

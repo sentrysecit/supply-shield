@@ -55,6 +55,7 @@ _log = structlog.get_logger(__name__)
 
 DECISION_HEADER = "X-Supply-Shield-Decision"
 _METADATA_SUFFIX = ".metadata"
+_MAX_VERSION_EVALUATIONS = 500
 _ACTION_RANK = {DecisionAction.ALLOW: 0, DecisionAction.WARN: 1, DecisionAction.BLOCK: 2}
 
 
@@ -145,17 +146,24 @@ async def decide_versions(
     metadata: UpstreamMetadata | None,
     target: EnforcementTarget,
 ) -> dict[str, PolicyDecision]:
-    """Evalúa cada versión y devuelve la decisión, en el orden pedido."""
+    """Evalúa como máximo 500 versiones únicas y conserva su orden original."""
     evaluator = build_evaluator(app, settings, metadata)
-    recorded = target
-    if recorded.repository is None:
-        recorded = EnforcementTarget(
-            target.ecosystem,
-            target.name,
-            target.versions,
-            target.context,
-            decision_log_from(app),
+    versions = tuple(dict.fromkeys(target.versions))
+    if len(versions) > _MAX_VERSION_EVALUATIONS:
+        _log.warning(
+            "enforcement.versions_capped",
+            package=target.name,
+            supplied=len(versions),
+            evaluated=_MAX_VERSION_EVALUATIONS,
         )
+    repository = target.repository if target.repository is not None else decision_log_from(app)
+    recorded = EnforcementTarget(
+        target.ecosystem,
+        target.name,
+        versions[:_MAX_VERSION_EVALUATIONS],
+        target.context,
+        repository,
+    )
     await _warm_osv(app, recorded)
     return await evaluate_versions(evaluator, recorded)
 
