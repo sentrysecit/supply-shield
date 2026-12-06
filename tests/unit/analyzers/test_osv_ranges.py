@@ -103,6 +103,25 @@ def test_local_variant_matches_an_enumerated_public_version() -> None:
     assert affects_version(document, name="demo", ecosystem="PyPI", version="1.1+local") is False
 
 
+def test_local_range_bound_keeps_the_exact_local_comparison() -> None:
+    document = {
+        "affected": [
+            {
+                "package": {"name": "demo", "ecosystem": "PyPI"},
+                "ranges": [
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "1.0+local"}],
+                    }
+                ],
+            }
+        ]
+    }
+
+    assert affects_version(document, name="demo", ecosystem="PyPI", version="1.0+local") is True
+    assert affects_version(document, name="demo", ecosystem="PyPI", version="0.9+local") is False
+
+
 def test_another_package_in_the_same_advisory_does_not_match() -> None:
     document = _document("GHSA-35jh-r3h4-6jhm.json")
     assert affects_version(document, name="left-pad", ecosystem="npm", version="1.0.0") is False

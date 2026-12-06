@@ -209,7 +209,7 @@ def _order(left: str, right: str) -> int | None:
     parsed_right = _parse(right)
     if parsed_left is None or parsed_right is None:
         return None
-    if parsed_left.local is not None:
+    if parsed_left.local is not None and parsed_right.local is None:
         parsed_left = Version(parsed_left.public)
     if parsed_left < parsed_right:
         return -1

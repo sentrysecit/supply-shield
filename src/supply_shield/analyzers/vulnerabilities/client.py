@@ -481,7 +481,11 @@ def _one_query(
         },
     }
     if not omit_version:
-        query["version"] = _query_version(package.version)
+        query["version"] = (
+            _query_version(package.version)
+            if package.ecosystem is Ecosystem.PYPI
+            else package.version
+        )
     if page_token is not None:
         query["page_token"] = page_token
     return query
