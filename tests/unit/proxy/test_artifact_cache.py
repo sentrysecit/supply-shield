@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import importlib
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
@@ -35,13 +37,15 @@ from supply_shield.core.enums import Ecosystem, Severity
 from supply_shield.core.finding import Finding
 from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.request_context import RequestContext
-from supply_shield.proxy.download import UpstreamIntegrityError
+from supply_shield.proxy.download import UpstreamIntegrityError, download_writer
 from supply_shield.proxy.enforcement import DECISION_HEADER
+from supply_shield.proxy.npm import routes as npm_routes
 from supply_shield.proxy.npm.routes import router as npm_router
 from supply_shield.proxy.pypi import PyPIRegistry
 from supply_shield.proxy.pypi import router as pypi_router
 from supply_shield.proxy.pypi.registry import ProjectNotFoundError
-from supply_shield.proxy.upstream import build_upstream_client
+from supply_shield.proxy.upstream import UpstreamRequestError, build_upstream_client
+from supply_shield.sbom.observed import InMemoryObservedBuildStore
 
 TOKEN = "artifact-cache-token"  # noqa: S105 - token de prueba
 OTHER_TOKEN = "artifact-cache-other-token"  # noqa: S105 - token de prueba
@@ -596,3 +600,147 @@ async def test_the_pypi_digest_route_never_serves_another_artifact(
     assert alpha.call_count == 1
     assert beta.call_count == 1
     assert not _entry_path(root, PYPI_B_KEY).exists()
+
+
+@respx.mock
+async def test_a_cache_hit_records_the_observed_build_download(
+    tmp_path: Path, make_proxy: MakeProxy
+) -> None:
+    """Un acierto de caché registra el artefacto en su build observado, como el fallo."""
+    observed = InMemoryObservedBuildStore()
+    respx.get(NPM_PACKUMENT_URL).respond(
+        200, json=_npm_packument(NPM_PACKAGE, NPM_FILENAME, NPM_TARBALL_URL, NPM_BYTES)
+    )
+    tarball = respx.get(NPM_TARBALL_URL).respond(200, content=NPM_BYTES)
+    async with make_proxy(tmp_path / "artifacts") as proxy:
+        proxy.app.state.observed_builds = observed
+        miss = await proxy.client.get(NPM_PATH, headers={"X-Build-Id": "build-miss"})
+        hit = await proxy.client.get(NPM_PATH, headers={"X-Build-Id": "build-hit"})
+        missed = await observed.get_artifacts(PROJECT, "build-miss")
+        hitted = await observed.get_artifacts(PROJECT, "build-hit")
+    assert miss.status_code == hit.status_code == 200
+    assert miss.content == hit.content == NPM_BYTES
+    assert tarball.call_count == 1
+    expected = f"sha512:{hashlib.sha512(NPM_BYTES).hexdigest()}"
+    assert [artifact.digest for artifact in missed] == [expected]
+    assert [artifact.digest for artifact in hitted] == [expected]
+
+
+@respx.mock
+async def test_a_cache_hit_records_the_observed_build_pypi_file(
+    tmp_path: Path, make_proxy: MakeProxy
+) -> None:
+    """El acierto de caché también registra el archivo PyPI en su build observado."""
+    observed = InMemoryObservedBuildStore()
+    respx.get(PYPI_A_URL).respond(200, content=PYPI_A_BYTES)
+    async with make_proxy(tmp_path / "artifacts") as proxy:
+        proxy.app.state.observed_builds = observed
+        miss = await proxy.client.get(PYPI_A_HASHED_PATH, headers={"X-Build-Id": "build-miss"})
+        hit = await proxy.client.get(PYPI_A_HASHED_PATH, headers={"X-Build-Id": "build-hit"})
+        missed = await observed.get_artifacts(PROJECT, "build-miss")
+        hitted = await observed.get_artifacts(PROJECT, "build-hit")
+    assert miss.status_code == hit.status_code == 200
+    assert miss.content == hit.content == PYPI_A_BYTES
+    expected = f"sha256:{PYPI_A_SHA}"
+    assert [artifact.digest for artifact in missed] == [expected]
+    assert [artifact.digest for artifact in hitted] == [expected]
+
+
+async def test_download_writer_opens_the_temporary_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El temporal se abre fuera del event loop: el hilo que lo crea no es el principal."""
+    store = ArtifactStore(_settings(tmp_path))
+    seen: list[threading.Thread] = []
+    original_open = store.open_writer
+
+    def spied_open_writer(key: str, identity: str) -> ArtifactWriter:
+        seen.append(threading.current_thread())
+        return original_open(key, identity)
+
+    monkeypatch.setattr(store, "open_writer", spied_open_writer)
+    writer = await download_writer(store, "sha256", "a" * 64, "npm:x:x-1.0.0.tgz")
+    assert writer is not None
+    assert seen
+    assert all(thread is not threading.main_thread() for thread in seen)
+    await writer.abort()
+
+
+@respx.mock
+async def test_a_cancelled_upstream_open_leaves_no_temporary(
+    tmp_path: Path, make_proxy: MakeProxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Una cancelación al abrir el tarball aborta el escritor y no deja temporal."""
+    respx.get(NPM_PACKUMENT_URL).respond(
+        200, json=_npm_packument(NPM_PACKAGE, NPM_FILENAME, NPM_TARBALL_URL, NPM_BYTES)
+    )
+
+    async def cancelled_open(*args: object, **kwargs: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(npm_routes, "open_tarball", cancelled_open)
+    root = tmp_path / "artifacts"
+    async with make_proxy(root) as proxy:
+        with pytest.raises(asyncio.CancelledError):
+            await proxy.client.get(NPM_PATH)
+    assert _empty_store(root)
+
+
+@respx.mock
+async def test_an_unhandled_upstream_open_error_leaves_no_temporary(
+    tmp_path: Path, make_proxy: MakeProxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Una excepción no mapeada al abrir el tarball también aborta y no deja temporal."""
+    respx.get(NPM_PACKUMENT_URL).respond(
+        200, json=_npm_packument(NPM_PACKAGE, NPM_FILENAME, NPM_TARBALL_URL, NPM_BYTES)
+    )
+
+    async def broken_open(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("unexpected upstream failure")
+
+    monkeypatch.setattr(npm_routes, "open_tarball", broken_open)
+    root = tmp_path / "artifacts"
+    async with make_proxy(root) as proxy:
+        with pytest.raises(RuntimeError, match="unexpected upstream failure"):
+            await proxy.client.get(NPM_PATH)
+    assert _empty_store(root)
+
+
+@respx.mock
+async def test_a_handled_upstream_open_error_keeps_its_http_mapping(
+    tmp_path: Path, make_proxy: MakeProxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: un error mapeado sigue dando 502 con su JSON y tampoco deja temporal."""
+    respx.get(NPM_PACKUMENT_URL).respond(
+        200, json=_npm_packument(NPM_PACKAGE, NPM_FILENAME, NPM_TARBALL_URL, NPM_BYTES)
+    )
+
+    async def refused_open(*args: object, **kwargs: object) -> None:
+        raise UpstreamRequestError("registry unreachable")
+
+    monkeypatch.setattr(npm_routes, "open_tarball", refused_open)
+    root = tmp_path / "artifacts"
+    async with make_proxy(root) as proxy:
+        response = await proxy.client.get(NPM_PATH)
+    assert response.status_code == 502
+    assert response.json() == {"error": "upstream unavailable"}
+    assert _empty_store(root)
+
+
+@respx.mock
+async def test_a_cancelled_pypi_open_leaves_no_temporary(
+    tmp_path: Path, make_proxy: MakeProxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lo mismo en PyPI: la cancelación al abrir la descarga no deja temporal."""
+    respx.get(PYPI_A_URL).respond(200, content=PYPI_A_BYTES)
+
+    async def cancelled_open(*args: object, **kwargs: object) -> None:
+        raise asyncio.CancelledError
+
+    router_module = importlib.import_module("supply_shield.proxy.pypi.router")
+    monkeypatch.setattr(router_module, "open_upstream_download", cancelled_open)
+    root = tmp_path / "artifacts"
+    async with make_proxy(root) as proxy:
+        with pytest.raises(asyncio.CancelledError):
+            await proxy.client.get(PYPI_A_HASHED_PATH)
+    assert _empty_store(root)

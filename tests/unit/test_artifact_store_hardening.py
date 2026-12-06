@@ -10,16 +10,19 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 import structlog
 from structlog.testing import LogCapture
 from structlog.typing import EventDict
 
 from supply_shield.cache import artifacts as artifacts_module
-from supply_shield.cache.artifacts import CHUNK_BYTES, ArtifactStore
+from supply_shield.cache.artifacts import CHUNK_BYTES, ArtifactStore, ArtifactWriter
 from supply_shield.config import Settings
+from supply_shield.proxy.download import UpstreamDownload
 
 _IDENTITY = "npm:@scope/pkg/-/pkg-1.0.0.tgz"
 _OTHER_IDENTITY = "npm:@scope/other/-/other-2.0.0.tgz"
@@ -332,3 +335,222 @@ async def test_large_artifact_is_hashed_and_served_in_fixed_chunks(store: Artifa
         served += 1
     assert served == repeats
     await artifact.close()
+
+
+async def test_an_oversized_artifact_is_never_staged_into_the_cache(tmp_path: Path) -> None:
+    """Un artefacto que no cabe en el tope no llega a ocupar el temporal."""
+    root = tmp_path / "artifacts"
+    settings = Settings(_env_file=None, artifacts_dir=str(root), artifacts_max_bytes=10)
+    store = ArtifactStore(settings)
+    data = b"x" * 200
+    key = sha256_key(data)
+
+    async with store.open_writer(key, _IDENTITY) as writer:
+        await writer.write(data)
+        assert writer._size <= settings.artifacts_max_bytes
+
+    assert await store.open_verified(key, _IDENTITY) is None
+    assert not entry_path(root, key).exists()
+    assert store._inflight_bytes == 0
+    leftovers = list(store._tmp_dir().glob("*.tmp")) if store._tmp_dir().exists() else []
+    assert leftovers == []
+
+
+async def test_writes_stop_once_the_byte_budget_is_spent(tmp_path: Path) -> None:
+    """El temporal nunca pasa del tope, aunque lleguen trozos de más en más."""
+    root = tmp_path / "artifacts"
+    settings = Settings(_env_file=None, artifacts_dir=str(root), artifacts_max_bytes=10)
+    store = ArtifactStore(settings)
+    key = sha256_key(b"chunked budget")
+    writer = store.open_writer(key, _IDENTITY)
+    try:
+        highest = 0
+        for _ in range(10):
+            await writer.write(b"abcd")
+            highest = max(highest, writer._size)
+            assert writer._size <= settings.artifacts_max_bytes
+        assert highest == 8
+    finally:
+        await writer.abort()
+    assert store._inflight_bytes == 0
+    assert await store.open_verified(key, _IDENTITY) is None
+
+
+async def test_concurrent_publications_never_exceed_the_byte_cap(tmp_path: Path) -> None:
+    """Varias descargas a la vez no pasan juntas del tope de bytes."""
+    cap = 4096
+    settings = Settings(
+        _env_file=None, artifacts_dir=str(tmp_path / "artifacts"), artifacts_max_bytes=cap
+    )
+    store = ArtifactStore(settings)
+    payloads = [bytes([index]) * (cap // 2) for index in range(6)]
+
+    await asyncio.gather(
+        *(commit(store, sha256_key(payload), _IDENTITY, payload) for payload in payloads)
+    )
+
+    assert store._occupied() <= cap
+    assert store._inflight_bytes == 0
+
+
+async def test_an_unreadable_tmp_dir_does_not_abort_construction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, logs: list[EventDict]
+) -> None:
+    """Un ``.tmp`` que no se puede enumerar se registra y no aborta el arranque."""
+    root = tmp_path / "artifacts"
+    (root / ".tmp").mkdir(parents=True)
+    original = Path.iterdir
+
+    def explode(self: Path) -> Iterator[Path]:
+        if self.name == ".tmp":
+            raise PermissionError("permission denied")
+        return original(self)
+
+    monkeypatch.setattr(Path, "iterdir", explode)
+
+    store = ArtifactStore(Settings(_env_file=None, artifacts_dir=str(root)))
+
+    assert store._root == root
+    assert any(
+        event["event"] == "artifact_cache.write_failed" and event.get("operation") == "cleanup"
+        for event in logs
+    )
+
+
+async def test_discard_after_growth_recomputes_instead_of_going_negative(
+    store: ArtifactStore, tmp_path: Path
+) -> None:
+    """Un archivo que creció en disco se descarta y la cuenta se recalcula, no baja de cero."""
+    root = tmp_path / "artifacts"
+    data = b"a" * 120
+    key = sha256_key(data)
+    await commit(store, key, _IDENTITY, data)
+    entry_path(root, key).write_bytes(data + b"b" * 80)
+
+    assert await store.open_verified(key, _IDENTITY) is None
+
+    assert not entry_path(root, key).exists()
+    assert store._occupied() >= 0
+    assert store._occupied() == 0
+
+
+async def test_discard_after_a_failed_unlink_keeps_the_true_disk_usage(
+    store: ArtifactStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Si el ``unlink`` falla, la cuenta refleja los bytes que siguen en disco."""
+    root = tmp_path / "artifacts"
+    data = b"a" * 120
+    key = sha256_key(data)
+    await commit(store, key, _IDENTITY, data)
+    entry = entry_path(root, key)
+    digest = key.partition(":")[2]
+    original_unlink = Path.unlink
+
+    def deny(self: Path, missing_ok: bool = False) -> None:
+        if self.name == digest:
+            raise PermissionError("permission denied")
+        original_unlink(self, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", deny)
+    entry.write_bytes(data + b"b" * 80)
+
+    assert await store.open_verified(key, _IDENTITY) is None
+
+    assert entry.exists()
+    assert entry.stat().st_size == 200
+    assert store._occupied() == 200
+
+
+async def test_commit_cancelled_mid_publish_releases_reservation_and_temp(
+    store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelación durante ``commit`` libera la reserva y limpia el temporal."""
+    data = b"commit-cancel-test" * 100
+    key = sha256_key(data)
+    identity = "npm:test:cancel-1.0.0.tgz"
+
+    async def cancelling_publish(self: ArtifactWriter) -> bool:
+        handle = self._handle
+        if handle is not None:
+            await asyncio.to_thread(handle.close)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(ArtifactWriter, "_publish", cancelling_publish)
+
+    writer = store.open_writer(key, identity)
+    await writer.write(data)
+    assert writer._reserved == len(data)
+    assert store._inflight_bytes == len(data)
+
+    with pytest.raises(asyncio.CancelledError):
+        await writer.commit()
+
+    assert store._inflight_bytes == 0
+    assert writer._reserved == 0
+    assert not writer._published
+
+    await writer.abort()
+    assert store._inflight_bytes == 0
+    leftovers = list(store._tmp_dir().glob("*.tmp")) if store._tmp_dir().exists() else []
+    assert leftovers == []
+
+
+async def test_reserve_scan_error_is_swallowed(
+    store: ArtifactStore, logs: list[EventDict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OSError durante _scan en _try_reserve no escapa del writer."""
+    data = b"reserve-scan-error"
+    key = sha256_key(data)
+    identity = "npm:test:scan-error-1.0.0.tgz"
+
+    def explode_scan(self: ArtifactStore) -> int:
+        raise OSError("permission denied during rglob")
+
+    monkeypatch.setattr(ArtifactStore, "_scan", explode_scan)
+
+    writer = store.open_writer(key, identity)
+    await writer.write(data)
+    await writer.commit()
+    await writer.abort()
+
+    assert writer._failed
+    assert store._inflight_bytes == 0
+    failed = [e for e in logs if e["event"] == "artifact_cache.write_failed"]
+    assert any(e.get("operation") == "reserve" for e in failed)
+    leftovers = list(store._tmp_dir().glob("*.tmp")) if store._tmp_dir().exists() else []
+    assert leftovers == []
+
+
+async def test_download_cancel_during_commit_keeps_writer_ownership(
+    store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelación durante commit mantiene escritor, libera inflight y limpia temp."""
+    data = b"download-cancel-commit" * 50
+    key = sha256_key(data)
+    identity = "npm:test:download-cancel-1.0.0.tgz"
+
+    async def cancelling_commit(self: ArtifactWriter) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(ArtifactWriter, "commit", cancelling_commit)
+
+    writer = store.open_writer(key, identity)
+    await writer.write(data)
+    assert writer._reserved == len(data)
+    assert store._inflight_bytes == len(data)
+
+    url = httpx.URL("https://example.com/artifact.tgz")
+    request = httpx.Request("GET", url)
+    response = httpx.Response(200, request=request)
+    settings = Settings(_env_file=None)
+    download = UpstreamDownload(response, url, None, "sha256", settings, writer=writer)
+
+    with pytest.raises(asyncio.CancelledError):
+        await download._commit_writer()
+
+    assert download._writer is not None
+    await download.abort_writer()
+
+    assert store._inflight_bytes == 0
+    leftovers = list(store._tmp_dir().glob("*.tmp")) if store._tmp_dir().exists() else []
+    assert leftovers == []

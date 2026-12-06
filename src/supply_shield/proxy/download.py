@@ -32,7 +32,7 @@ from supply_shield.proxy.upstream import (
     validate_upstream_url,
 )
 
-if TYPE_CHECKING:  # solo para tipar: la caché nunca se abre desde aquí
+if TYPE_CHECKING:
     from supply_shield.cache.artifacts import ArtifactStore, ArtifactWriter, VerifiedArtifact
 
 __all__ = [
@@ -197,16 +197,20 @@ class UpstreamDownload:
         La comparación del digest corre antes que esta llamada, así que un cuerpo
         manipulado nunca queda guardado ni se devuelve como acierto de caché.
         """
-        writer, self._writer = self._writer, None
+        writer = self._writer
         if writer is None:
             return
         try:
-            await writer.commit()
+            await asyncio.shield(writer.commit())
         except OSError as error:
             _log.warning("artifact_cache.commit_failed", reason=type(error).__name__)
             await writer.abort()
+            self._writer = None
             return
+        except asyncio.CancelledError:
+            raise
         self._writer_committed = True
+        self._writer = None
 
     @property
     def writer_committed(self) -> bool:
@@ -280,17 +284,28 @@ class _CachedStreamingResponse(StreamingResponse):
     envían son los que el registry upstream publicó.
     """
 
-    def __init__(self, artifact: "VerifiedArtifact", headers: Mapping[str, str] | None) -> None:
+    def __init__(
+        self,
+        artifact: "VerifiedArtifact",
+        headers: Mapping[str, str] | None,
+        on_verified: Callable[[str], Awaitable[None] | None] | None = None,
+    ) -> None:
         super().__init__(
             artifact.iter_chunks(),
             media_type="application/octet-stream",
             headers=headers,
         )
         self._artifact = artifact
+        self._on_verified = on_verified
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             await super().__call__(scope, receive, send)
+            digest = self._artifact.digest
+            if self._on_verified is not None and digest is not None:
+                result = self._on_verified(digest)
+                if inspect.isawaitable(result):
+                    await result
         finally:
             await self._artifact.close()
 
@@ -298,9 +313,11 @@ class _CachedStreamingResponse(StreamingResponse):
 def cached_response(
     artifact: "VerifiedArtifact",
     headers: Mapping[str, str] | None = None,
+    *,
+    on_verified: Callable[[str], Awaitable[None] | None] | None = None,
 ) -> StreamingResponse:
     """Respuesta HTTP que sirve un artefacto verificado guardado en la caché."""
-    return _CachedStreamingResponse(artifact, headers)
+    return _CachedStreamingResponse(artifact, headers, on_verified)
 
 
 async def cached_artifact(
@@ -320,7 +337,7 @@ async def cached_artifact(
     return await store.open_verified(key, identity)
 
 
-def download_writer(
+async def download_writer(
     store: "ArtifactStore | None",
     algorithm: DigestAlgorithm,
     digest: str | None,
@@ -330,12 +347,14 @@ def download_writer(
 
     El mismo par ``(clave, identidad)`` con el que se busca: la identidad nombra
     el artefacto que la decisión de política acaba de cubrir, así que la entrada
-    solo se servirá a una petición con esa misma decisión.
+    solo se servirá a una petición con esa misma decisión. La apertura del
+    temporal (``mkdir``/``open``) corre fuera del event loop vía
+    :func:`asyncio.to_thread`, como el resto de las operaciones de disco.
     """
     key = artifact_cache_key(algorithm, digest)
     if store is None or key is None:
         return None
-    return store.open_writer(key, identity)
+    return await asyncio.to_thread(store.open_writer, key, identity)
 
 
 def artifact_cache_key(algorithm: DigestAlgorithm, digest: str | None) -> str | None:
