@@ -169,6 +169,24 @@ async def npm_client() -> AsyncIterator[httpx.AsyncClient]:
         await upstream.aclose()
 
 
+def _many_npm_versions(count: int) -> dict[str, object]:
+    versions = {
+        f"{number}.0.0": {
+            "version": f"{number}.0.0",
+            "dist": {
+                "tarball": f"https://registry.npmjs.org/left-pad/-/left-pad-{number}.0.0.tgz",
+                "shasum": "ab" * 20,
+            },
+        }
+        for number in range(1, count + 1)
+    }
+    return {
+        "name": "left-pad",
+        "versions": versions,
+        "dist-tags": {"latest": f"{count}.0.0"},
+    }
+
+
 def test_newest_version_skips_prereleases() -> None:
     assert newest_version(["2.1.0-beta.1", "1.0.0", "not-a-version"]) == "1.0.0"
     assert newest_version(["2.1.0-beta.1", "2.0.0-rc.1"]) == "2.1.0-beta.1"
@@ -270,6 +288,21 @@ async def test_a_blocked_npm_version_leaves_the_packument(npm_client: httpx.Asyn
 
 
 @respx.mock
+async def test_unevaluated_npm_versions_are_not_advertised(
+    npm_client: httpx.AsyncClient,
+) -> None:
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=_many_npm_versions(501))
+
+    response = await npm_client.get("/npm/left-pad")
+
+    assert response.status_code == 200
+    body = response.json()
+    expected = {f"{number}.0.0" for number in range(1, 501) if number != 2}
+    assert set(body["versions"]) == expected
+    assert body["dist-tags"]["latest"] == "500.0.0"
+
+
+@respx.mock
 async def test_a_warning_stays_in_the_packument_and_the_log(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
@@ -356,6 +389,23 @@ def _pypi_index() -> dict[str, object]:
     }
 
 
+def _many_pypi_files(count: int) -> dict[str, object]:
+    versions = [f"{number}.0.0" for number in range(1, count + 1)]
+    return {
+        "meta": {"api-version": "1.1"},
+        "name": "demo",
+        "versions": versions,
+        "files": [
+            {
+                "filename": f"demo-{version}-py3-none-any.whl",
+                "url": f"https://files.pythonhosted.org/packages/ab/cd/demo-{version}-py3-none-any.whl",
+                "hashes": {"sha256": _SHA},
+            }
+            for version in versions
+        ],
+    }
+
+
 @pytest.fixture
 async def pypi_client() -> AsyncIterator[httpx.AsyncClient]:
     """Cliente PyPI autenticado, con la versión 2.0.0 bloqueada."""
@@ -401,6 +451,27 @@ async def test_a_blocked_pypi_version_leaves_the_index(pypi_client: httpx.AsyncC
     assert names == ["demo-1.0.0-py3-none-any.whl"]
     assert body["versions"] == ["1.0.0"]
     assert response.headers[DECISION_HEADER] == "block"
+
+
+@respx.mock
+async def test_unevaluated_pypi_versions_are_not_advertised(
+    pypi_client: httpx.AsyncClient,
+) -> None:
+    respx.get("https://pypi.org/simple/demo/").respond(
+        200,
+        json=_many_pypi_files(501),
+        headers={"content-type": "application/vnd.pypi.simple.v1+json"},
+    )
+    respx.get("https://pypi.org/pypi/demo/json").respond(404)
+
+    response = await pypi_client.get("/pypi/simple/demo/", headers={"Accept": JSON_MEDIA_TYPE})
+
+    assert response.status_code == 200
+    body = response.json()
+    expected = {f"{number}.0.0" for number in range(1, 501) if number != 2}
+    assert set(body["versions"]) == expected
+    filenames = {item["filename"] for item in body["files"]}
+    assert filenames == {f"demo-{version}-py3-none-any.whl" for version in expected}
 
 
 @respx.mock

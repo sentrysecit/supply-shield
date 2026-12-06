@@ -196,6 +196,10 @@ async def _apply_npm_policy(
             proxy.context,
         ),
     )
+    unevaluated = frozenset(
+        version for version in versions_of(packument) if version not in decisions
+    )
+    drop_blocked_npm_versions(packument, unevaluated)
     blocked = blocked_versions(decisions)
     if blocked:
         _log.info("npm.packument.versions_blocked", package=package, versions=sorted(blocked))
