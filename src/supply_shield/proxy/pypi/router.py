@@ -255,8 +255,10 @@ async def _serve_file(
     cached = await cached_artifact(store, "sha256", expected_sha256, identity)
     if cached is not None:
         _log.info("pypi.file.cache_hit", path=path, version=version, project=context.project)
-        return cached_response(cached, headers={DECISION_HEADER: action.value})
-    writer = download_writer(store, "sha256", expected_sha256, identity)
+        return cached_response(
+            cached, headers={DECISION_HEADER: action.value}, on_verified=on_verified
+        )
+    writer = await download_writer(store, "sha256", expected_sha256, identity)
     try:
         download = await open_upstream_download(
             registry.client,
@@ -272,6 +274,10 @@ async def _serve_file(
         raise _http_error(
             error, "pypi.file.upstream_error", path=path, project=context.project
         ) from error
+    except BaseException:
+        if writer is not None:
+            await writer.abort()
+        raise
     return verified_response(
         download, headers={DECISION_HEADER: action.value}, on_verified=on_verified
     )
