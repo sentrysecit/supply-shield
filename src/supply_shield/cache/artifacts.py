@@ -18,6 +18,7 @@ import contextlib
 import hashlib
 import secrets
 import shutil
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
@@ -143,6 +144,8 @@ class ArtifactWriter:
         self._tmp_path: Path | None = None
         self._handle: BinaryIO | None = None
         self._size = 0
+        self._reserved = 0
+        self._released = False
         self._failed = False
         self._published = False
         self._tmp_path = store._new_temporary(key)
@@ -166,20 +169,31 @@ class ArtifactWriter:
             await self.abort()
 
     async def write(self, chunk: bytes) -> None:
-        """Añade un trozo al temporal; tras un fallo, el resto se descarta."""
+        """Añade un trozo al temporal; tras un fallo, el resto se descarta.
+
+        El tope de bytes se respeta ya al escribir: si este trozo no cabe en el
+        presupuesto que queda (lo guardado más lo que otros escritores reservan),
+        la descarga deja de cachearse y el cliente sigue recibiendo el upstream.
+        """
         handle = self._handle
         if handle is None or self._failed:
+            return
+        if not self._store._try_reserve(len(chunk)):
+            self._skip_cache()
             return
         try:
             await asyncio.to_thread(handle.write, chunk)
         except OSError as error:
+            self._store._release_inflight(len(chunk))
             self._fail("write", error)
             return
         self._size += len(chunk)
+        self._reserved += len(chunk)
 
     async def commit(self) -> None:
         """Publica el temporal si cabe en el tope y registra la identidad cubierta."""
         if self._failed:
+            self._release_reservation()
             return
         handle, self._handle = self._handle, None
         if handle is not None:
@@ -189,6 +203,7 @@ class ArtifactWriter:
                 self._fail("commit", error)
                 return
             await self._publish()
+        self._release_reservation()
 
     async def abort(self) -> None:
         """Descarta el temporal; nunca lanza, aunque el disco falle."""
@@ -203,6 +218,7 @@ class ArtifactWriter:
             await asyncio.to_thread(self._discard_temporary)
         except OSError as error:
             self._fail("abort", error)
+        self._release_reservation()
 
     async def _publish(self) -> bool:
         """Coloca el temporal en su sitio; ``False`` si no se guardó nada."""
@@ -218,24 +234,30 @@ class ArtifactWriter:
         return True
 
     def _place(self) -> bool:
-        """Mueve el temporal a su ruta final y dice si el tope de bytes lo impidió."""
+        """Mueve el temporal a su ruta final y dice si el tope de bytes lo impidió.
+
+        Todo el tramo (tamaño de la entrada, comprobación del tope, publicación
+        y cargo) corre bajo el candado del almacén: dos publicaciones simultáneas
+        no pueden pasar las dos contra un saldo obsoleto.
+        """
         tmp = self._tmp_path
         if tmp is None:
             return True
         entry = self._store._entry_path(self._key)
-        stored = self._store._entry_size(entry)
-        if stored:
-            self._discard_temporary()
+        with self._store._lock:
+            stored = self._store._entry_size(entry)
+            if stored:
+                self._discard_temporary()
+                return False
+            charge = self._size
+            if charge > 0 and self._store._occupied() + charge > self._store._max_bytes:
+                self._store._report_full(self._key)
+                self._discard_temporary()
+                return True
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            tmp.replace(entry)
+            self._store._charge(charge)
             return False
-        charge = self._size - stored
-        if charge > 0 and self._store._occupied() + charge > self._store._max_bytes:
-            self._store._report_full(self._key)
-            self._discard_temporary()
-            return True
-        entry.parent.mkdir(parents=True, exist_ok=True)
-        tmp.replace(entry)
-        self._store._charge(charge)
-        return False
 
     async def _register(self) -> None:
         """Añade esta identidad al sidecar de la entrada, reescribéndolo atómico."""
@@ -286,6 +308,35 @@ class ArtifactWriter:
                 handle.close()
         with contextlib.suppress(OSError):
             self._discard_temporary()
+        self._release_reservation()
+
+    def _skip_cache(self) -> None:
+        """El tope de bytes no tiene sitio: esta descarga deja de cachearse.
+
+        No es un fallo de disco. Se avisa una sola vez por almacén, se descarta
+        el temporal y se libera lo reservado; el cliente sigue recibiendo
+        íntegros los bytes del upstream.
+        """
+        if self._failed:
+            return
+        self._failed = True
+        self._store._report_full(self._key)
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            with contextlib.suppress(OSError):
+                handle.close()
+        with contextlib.suppress(OSError):
+            self._discard_temporary()
+        self._release_reservation()
+
+    def _release_reservation(self) -> None:
+        """Devuelve al almacén los bytes que este escritor tenía reservados."""
+        if self._released:
+            return
+        self._released = True
+        reserved, self._reserved = self._reserved, 0
+        if reserved:
+            self._store._release_inflight(reserved)
 
 
 class ArtifactStore:
@@ -296,13 +347,17 @@ class ArtifactStore:
     ``artifacts_max_bytes`` no desaloja nada, al llegar los artefactos nuevos
     simplemente no se cachean. Las lecturas nunca crean directorios; solo
     escribir los crea. Al construir se borran los temporales de una ejecución
-    anterior, porque nadie los va a completar.
+    anterior, porque nadie los va a completar. Un candado protege la cuenta de
+    bytes y lo que los escritores reservan en sus temporales, para que el tope
+    se respete también entre descargas concurrentes.
     """
 
     def __init__(self, settings: Settings) -> None:
         self._root = Path(settings.artifacts_dir)
         self._max_bytes = settings.artifacts_max_bytes
+        self._lock = threading.RLock()
         self._stored_bytes: int | None = None
+        self._inflight_bytes = 0
         self._logged_full = False
         self._drop_stale_temporaries()
 
@@ -342,7 +397,7 @@ class ArtifactStore:
             operation="verify",
             algorithm=parsed.algorithm,
         )
-        await self._discard_entry(entry, parsed, handle, seen)
+        await self._discard_entry(entry, parsed, handle)
         return None
 
     def open_writer(self, key: str, identity: str) -> ArtifactWriter:
@@ -405,9 +460,10 @@ class ArtifactStore:
 
     def _occupied(self) -> int:
         """Bytes ya ocupados: un solo recorrido en el primer uso, luego incrementales."""
-        if self._stored_bytes is None:
-            self._stored_bytes = self._scan()
-        return self._stored_bytes
+        with self._lock:
+            if self._stored_bytes is None:
+                self._stored_bytes = self._scan()
+            return self._stored_bytes
 
     def _scan(self) -> int:
         """Suma los artefactos guardados, sin seguir enlaces ni contar temporales."""
@@ -423,8 +479,40 @@ class ArtifactStore:
 
     def _charge(self, delta: int) -> None:
         """Ajusta la cuenta incremental; si aún no se calculó, el recorrido la dará."""
-        if self._stored_bytes is not None:
-            self._stored_bytes += delta
+        with self._lock:
+            if self._stored_bytes is not None:
+                self._stored_bytes += delta
+
+    def _try_reserve(self, delta: int) -> bool:
+        """Reserva ``delta`` bytes para un temporal si caben en el tope compartido.
+
+        Reservar bajo el candado es lo que mantiene el tope entre escritores
+        concurrentes del mismo almacén: el siguiente escritor ya ve esta reserva.
+        """
+        with self._lock:
+            if self._stored_bytes is None:
+                self._stored_bytes = self._scan()
+            if delta > self._max_bytes - self._stored_bytes - self._inflight_bytes:
+                return False
+            self._inflight_bytes += delta
+            return True
+
+    def _release_inflight(self, delta: int) -> None:
+        """Devuelve bytes reservados de un temporal que ya no se publicará."""
+        with self._lock:
+            if delta:
+                self._inflight_bytes = max(0, self._inflight_bytes - delta)
+
+    def _invalidate_occupancy(self) -> None:
+        """Fuerza recalcular los bytes ocupados desde el disco en la próxima lectura.
+
+        Se usa tras descartar una entrada: lo que hay en disco es la verdad, no
+        una cuenta incremental que pudo quedar pasada o negativa. Nunca resta un
+        tamaño a ciegas, así que el contador no baja de lo real ni se vuelve
+        negativo aunque el archivo haya crecido o el ``unlink`` haya fallado.
+        """
+        with self._lock:
+            self._stored_bytes = None
 
     def _new_temporary(self, key: _Key) -> Path:
         """Nombre único en ``.tmp``: dos escritores de la misma clave no se pisan."""
@@ -432,21 +520,29 @@ class ArtifactStore:
         return self._tmp_dir() / f"{key.algorithm}-{key.digest[:16]}-{unique}.tmp"
 
     def _drop_stale_temporaries(self) -> None:
-        """Borra los temporales de una ejecución anterior: nadie los completará."""
+        """Borra los temporales de una ejecución anterior: nadie los completará.
+
+        Si ``.tmp`` no se puede enumerar (p. ej. por permisos), se registra y se
+        sigue: la caché es opcional y un directorio ilegible no puede abortar el
+        arranque de la aplicación.
+        """
         tmp_dir = self._tmp_dir()
         if tmp_dir.is_symlink() or not tmp_dir.is_dir():
             return
-        for entry in tmp_dir.iterdir():
-            try:
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
-                else:
-                    entry.unlink()
-            except OSError as error:
-                self._report("cleanup", error)
-        if not list(tmp_dir.iterdir()):
-            with contextlib.suppress(OSError):
-                tmp_dir.rmdir()
+        try:
+            for entry in tmp_dir.iterdir():
+                try:
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink()
+                except OSError as error:
+                    self._report("cleanup", error)
+            if not list(tmp_dir.iterdir()):
+                with contextlib.suppress(OSError):
+                    tmp_dir.rmdir()
+        except OSError as error:
+            self._report("cleanup", error)
 
     async def _open(self, path: Path) -> BinaryIO | None:
         """Abre ``path`` para leer; ``None`` si no está o el disco falla."""
@@ -462,8 +558,14 @@ class ArtifactStore:
         with contextlib.suppress(OSError):
             await asyncio.to_thread(handle.close)
 
-    async def _discard_entry(self, entry: Path, key: _Key, handle: BinaryIO, size: int) -> None:
-        """Borra una entrada cuyo digest no coincide: no se vuelve a servir."""
+    async def _discard_entry(self, entry: Path, key: _Key, handle: BinaryIO) -> None:
+        """Borra una entrada cuyo digest no coincide: no se vuelve a servir.
+
+        Tras el intento de borrado se recalcula la cuenta desde el disco en vez
+        de restar un tamaño: así el contador refleja lo que hay de verdad aunque
+        el archivo haya crecido en disco o el ``unlink`` haya fallado, y nunca
+        queda negativo ni por debajo de lo real.
+        """
         await self._close(handle)
         sidecar = self._contained(self._identities_path(key))
         try:
@@ -472,7 +574,7 @@ class ArtifactStore:
                 await asyncio.to_thread(sidecar.unlink, True)
         except OSError as error:
             self._report("discard", error)
-        self._charge(-size)
+        self._invalidate_occupancy()
 
     def _report(self, operation: str, error: BaseException) -> None:
         """Registra un fallo de disco: la caché se desactiva para esa descarga."""
