@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from packaging.version import InvalidVersion, Version
+
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, Finding, PackageRef, RequestContext, Severity
 from supply_shield.core.upstream_metadata import UpstreamMetadata
@@ -16,6 +18,13 @@ def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> dict[str, s
             if release.scripts is not None:
                 return release.scripts
             return metadata.scripts
+        try:
+            if Version(release.version) == Version(version):
+                if release.scripts is not None:
+                    return release.scripts
+                return metadata.scripts
+        except InvalidVersion:
+            continue
     return metadata.scripts
 
 
