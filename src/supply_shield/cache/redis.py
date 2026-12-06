@@ -23,6 +23,11 @@ from supply_shield.core.package_ref import PackageRef
 
 _log = structlog.get_logger(__name__)
 
+
+class CacheInvalidationError(RuntimeError):
+    """Invalidación incompleta: se falla cerrado en vez de servir datos obsoletos."""
+
+
 # Prefijos para los sets de rastreo de invalidación
 _PACKAGE_SET_PREFIX = "supply-shield:pkg:"
 _ADVISORY_SET_PREFIX = "supply-shield:adv:"
@@ -135,7 +140,11 @@ class RedisCache:
                 return
 
     async def invalidate_package(self, package: PackageRef) -> int:
-        """Descarta las entradas de todas las versiones de este paquete."""
+        """Descarta las entradas de todas las versiones de este paquete.
+
+        Falla cerrado si Redis no responde: una invalidación incompleta deja
+        decisiones obsoletas que podrían servirse tras un rollback de política.
+        """
         try:
             pset = f"{_PACKAGE_SET_PREFIX}{package.identity}"
             keys = await self._client.smembers(pset)
@@ -146,10 +155,13 @@ class RedisCache:
             return removed
         except (RedisError, OSError, TimeoutError) as error:
             self._unavailable("invalidate_package", error)
-            return 0
+            raise CacheInvalidationError("invalidate_package failed") from error
 
     async def invalidate_advisory(self, advisory_id: str) -> int:
-        """Descarta las entradas etiquetadas con este aviso."""
+        """Descarta las entradas etiquetadas con este aviso.
+
+        Falla cerrado si Redis no responde.
+        """
         try:
             aset = f"{_ADVISORY_SET_PREFIX}{advisory_id}"
             keys = await self._client.smembers(aset)
@@ -160,10 +172,13 @@ class RedisCache:
             return removed
         except (RedisError, OSError, TimeoutError) as error:
             self._unavailable("invalidate_advisory", error)
-            return 0
+            raise CacheInvalidationError(f"invalidate_advisory failed for {advisory_id}") from error
 
     async def clear(self, kind: CacheKind | None = None) -> int:
-        """Descarta todas las entradas, o solo las de ``kind``, por prefijo de clave."""
+        """Descarta todas las entradas, o solo las de ``kind``, por prefijo de clave.
+
+        Falla cerrado si Redis no responde durante el escaneo o el borrado.
+        """
         prefixes = list(_PREFIX_BY_KIND.values()) if kind is None else [_PREFIX_BY_KIND[kind]]
         removed = 0
         for prefix in prefixes:
@@ -173,7 +188,7 @@ class RedisCache:
                     removed += await self._client.delete(*keys)
             except (RedisError, OSError, TimeoutError) as error:
                 self._unavailable("clear", error)
-                return removed
+                raise CacheInvalidationError(f"clear failed for prefix {prefix}") from error
         return removed
 
     async def close(self) -> None:

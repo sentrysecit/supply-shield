@@ -7,7 +7,7 @@ solo se decide si una versión se quita de la metadata o si el archivo se niega.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -98,9 +98,17 @@ def build_evaluator(
     if isinstance(holder, PolicyHolder):
         policy: Policy = holder.current
         revision: int | str = holder.fingerprint
+        revision_at_start: int = holder.revision
+
+        def current_revision() -> int:
+            return holder.revision
+
+        get_current_revision: Callable[[], int] | None = current_revision
     else:
         policy = Policy()
         revision = 0
+        revision_at_start = 0
+        get_current_revision = None
     identity = getattr(state, "analyzer_identity", None)
     if isinstance(identity, str) and identity:
         revision = f"{revision}:a{identity}"
@@ -146,6 +154,8 @@ def build_evaluator(
             revision=revision,
             timeout_seconds=float(timeout),
             gate=gate if isinstance(gate, EvaluationGate) else None,
+            revision_at_start=revision_at_start,
+            get_current_revision=get_current_revision,
         ),
     )
     if metadata is None and state_vars is not None:

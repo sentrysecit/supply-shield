@@ -62,8 +62,8 @@ async def reload_policy(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"La política no es válida; sigue activa la anterior. {exc}",
             ) from exc
-        holder.replace_base(policy, source)
         await clear_decision_cache(request.app)
+        holder.replace_base(policy, source)
     _logger.info(
         "admin.policy_reloaded",
         sha256=source.sha256,
