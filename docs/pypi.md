@@ -35,6 +35,8 @@ UV_INDEX_URL=https://<proyecto>:<token>@proxy.example/pypi/simple uv pip install
 
 Para verificar integridad, `pip install --require-hashes` usa el fragmento `#sha256=` que el índice ya trae del upstream; no hay que tocar el `requirements.txt`.
 
+Para la guía completa de todos los gestores (`npm`, `pnpm`, `yarn`, `pip`, `uv` y `poetry`) y el ejemplo de GitHub Actions, consulta [docs/clientes.md](clientes.md).
+
 ## Normalización de nombres
 
 Los nombres se normalizan según la PEP 503 (`Django` = `django`, `my_pkg` = `my-pkg`) con `supply_shield.core.naming`. La ruta `/pypi/simple/django/` sirve también a un cliente que pida `/pypi/simple/Django/`.
