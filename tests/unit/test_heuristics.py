@@ -215,6 +215,22 @@ async def test_install_scripts_flags_pypi_sdist_only_release() -> None:
     assert findings[0].detail == "PyPI release offers only an sdist"
 
 
+async def test_install_scripts_flags_pypi_sdist_only_release_version_equivalence() -> None:
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "requests",
+        "1.0",
+        datetime.now(UTC),
+        versions=[PackageRelease(version="1.0", scripts={"sdist-only": "release offers no wheel"})],
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "requests", "1.0.0")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.MEDIUM]
+    assert findings[0].detail == "PyPI release offers only an sdist"
+
+
 async def test_install_scripts_allows_pypi_wheel_and_sdist_release() -> None:
     metadata = _metadata(
         Ecosystem.PYPI,
