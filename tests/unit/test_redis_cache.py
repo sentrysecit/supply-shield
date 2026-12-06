@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from supply_shield.cache.protocol import CacheKind
-from supply_shield.cache.redis import RedisCache
+from supply_shield.cache.redis import CacheInvalidationError, RedisCache
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem
 from supply_shield.core.package_ref import PackageRef
@@ -178,8 +178,8 @@ async def test_clear_returns_zero_when_nothing_matches(cache: RedisCache) -> Non
 
 
 @pytest.mark.asyncio
-async def test_clear_degrades_when_redis_fails(cache: RedisCache) -> None:
-    """Una caída de Redis durante clear se registra y devuelve 0."""
+async def test_clear_fails_closed_when_redis_fails(cache: RedisCache) -> None:
+    """Una caída de Redis durante clear se registra y falla cerrado."""
     client = cast(Any, cache._client)
 
     async def broken_scan_iter(match: str) -> AsyncIterator[str]:
@@ -190,4 +190,5 @@ async def test_clear_degrades_when_redis_fails(cache: RedisCache) -> None:
 
     client.scan_iter = broken_scan_iter
 
-    assert await cache.clear(CacheKind.DECISIONS) == 0
+    with pytest.raises(CacheInvalidationError):
+        await cache.clear(CacheKind.DECISIONS)

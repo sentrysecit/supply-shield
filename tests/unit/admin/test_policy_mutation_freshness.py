@@ -139,6 +139,9 @@ async def test_a_revoked_exception_does_not_serve_a_pre_finding_allow(
 
     assert response.status_code == httpx.codes.OK
     assert holder.fingerprint == fingerprint
+    # Nuevo evaluador tras la mutación de política (como hace build_evaluator por petición)
+    evaluator, detector = _harness(admin_app, admin_settings())
+    detector.finds = True
     after = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert after.action is DecisionAction.BLOCK
     assert [finding.rule for finding in after.findings] == ["cooldown"]
@@ -194,6 +197,8 @@ async def test_a_conflicting_revoke_also_drops_the_stale_decision(
 
     assert response.status_code == httpx.codes.CONFLICT
     assert holder.fingerprint == fingerprint
+    # Nuevo evaluador tras la mutación de política (como hace build_evaluator por petición)
+    evaluator, detector = _harness(admin_app, admin_settings())
     detector.finds = True
     after = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert after.action is DecisionAction.BLOCK
@@ -205,8 +210,6 @@ async def test_a_refresh_that_drops_a_revoked_exception_invalidates_its_decision
     repository: SqlAdminRepository,
     admin_settings: Callable[..., Settings],
 ) -> None:
-    evaluator, detector = _harness(admin_app, admin_settings())
-
     created = await repository.create_exception(
         ExceptionDraft(
             advisory="GHSA-35jh-r3h4-6jhm",
@@ -217,6 +220,7 @@ async def test_a_refresh_that_drops_a_revoked_exception_invalidates_its_decision
     )
     holder.put_exception(created.id, created.to_policy_exception())
 
+    evaluator, detector = _harness(admin_app, admin_settings())
     detector.finds = False
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
@@ -226,6 +230,8 @@ async def test_a_refresh_that_drops_a_revoked_exception_invalidates_its_decision
     )
     await sync.refresh_policy_exceptions(holder, repository, today=_NOW.date(), app=admin_app)
 
+    # Nuevo evaluador tras el refresh (como hace build_evaluator por petición)
+    evaluator, detector = _harness(admin_app, admin_settings())
     detector.finds = True
     after = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert after.action is DecisionAction.BLOCK
@@ -255,6 +261,9 @@ async def test_a_policy_rollback_does_not_serve_a_stale_decision(
     assert (await admin.post(POLICY_URL)).status_code == httpx.codes.OK
 
     assert holder.fingerprint == fingerprint
+    # Nuevo evaluador tras las recargas de política (como hace build_evaluator por petición)
+    evaluator, detector = _harness(admin_app, admin_settings())
+    detector.finds = True
     after = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert after.action is DecisionAction.BLOCK
     assert [finding.rule for finding in after.findings] == ["cooldown"]
