@@ -14,6 +14,7 @@ from weakref import WeakKeyDictionary
 
 import httpx
 import structlog
+from packaging.version import InvalidVersion, Version
 
 from supply_shield.analyzers.vulnerabilities.ranges import affects_version
 from supply_shield.config import Settings
@@ -456,6 +457,17 @@ def _origin(base_url: str) -> str:
     return f"{parsed.scheme}://{host}{port}"
 
 
+def _query_version(version: str | None) -> str | None:
+    """Consulta la release pública cuando la versión tiene una etiqueta local."""
+    if version is None:
+        return None
+    try:
+        parsed = Version(version)
+    except InvalidVersion:
+        return version
+    return parsed.public if parsed.local is not None else version
+
+
 def _one_query(
     package: PackageRef,
     page_token: str | None,
@@ -469,7 +481,7 @@ def _one_query(
         },
     }
     if not omit_version:
-        query["version"] = package.version
+        query["version"] = _query_version(package.version)
     if page_token is not None:
         query["page_token"] = page_token
     return query
