@@ -54,6 +54,10 @@ class ObservedCache:
         """Descarta lo etiquetado con este aviso."""
         return await self._inner.invalidate_advisory(advisory_id)
 
+    async def clear(self, kind: CacheKind | None = None) -> int:
+        """Descarta todas las entradas, o solo las de ``kind``."""
+        return await self._inner.clear(kind)
+
     async def close(self) -> None:
         """Cierra el almacén de debajo cuando tiene un ``close``.
 

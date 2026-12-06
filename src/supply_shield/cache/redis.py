@@ -16,6 +16,7 @@ import redis.asyncio as redis
 import structlog
 from redis.exceptions import RedisError
 
+from supply_shield.cache.keys import _PREFIX_BY_KIND
 from supply_shield.cache.protocol import CacheKind
 from supply_shield.config import Settings
 from supply_shield.core.package_ref import PackageRef
@@ -160,6 +161,20 @@ class RedisCache:
         except (RedisError, OSError, TimeoutError) as error:
             self._unavailable("invalidate_advisory", error)
             return 0
+
+    async def clear(self, kind: CacheKind | None = None) -> int:
+        """Descarta todas las entradas, o solo las de ``kind``, por prefijo de clave."""
+        prefixes = list(_PREFIX_BY_KIND.values()) if kind is None else [_PREFIX_BY_KIND[kind]]
+        removed = 0
+        for prefix in prefixes:
+            try:
+                keys = [key async for key in self._client.scan_iter(match=f"{prefix}*")]
+                if keys:
+                    removed += await self._client.delete(*keys)
+            except (RedisError, OSError, TimeoutError) as error:
+                self._unavailable("clear", error)
+                return removed
+        return removed
 
     async def close(self) -> None:
         """Cierra la conexión a Redis."""
