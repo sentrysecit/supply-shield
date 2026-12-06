@@ -208,4 +208,3 @@ Un ADR es un Markdown corto que guarda **por qué** se tomó una decisión de di
 ## Licencia
 
 [MIT](LICENSE)
-  
