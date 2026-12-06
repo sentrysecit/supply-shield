@@ -58,9 +58,10 @@ class EvaluationRequest:
 class PackageEvaluator:
     """Corre los detectores de un paquete y devuelve la decisión de la política.
 
-    Una decisión ya cacheada para esta revisión de la política se devuelve sin
-    llamar detectores. Una decisión degradada no se guarda: cuando la fuente
-    vuelva, la siguiente petición tiene que poder verla.
+    Una decisión ya cacheada para esta revisión de la política solo se reutiliza
+    si todos los detectores declaran ``decision_cacheable = True``. Un detector
+    dinámico obliga a evaluar de nuevo para no ocultar avisos publicados dentro
+    del TTL. Una decisión degradada nunca se guarda.
     """
 
     def __init__(
@@ -71,6 +72,9 @@ class PackageEvaluator:
     ) -> None:
         options = evaluation if evaluation is not None else EvaluationRequest()
         self._analyzers = tuple(analyzers)
+        self._cache_decisions = all(
+            getattr(analyzer, "decision_cacheable", False) is True for analyzer in self._analyzers
+        )
         self._policy = policy
         self._cache = options.cache
         self._revision = options.revision
@@ -84,7 +88,7 @@ class PackageEvaluator:
     ) -> PolicyDecision:
         """Decide qué hacer con ``package`` pedido desde ``context``."""
         key = decision_cache_key(package, context.project, revision=self._revision)
-        cached = await self._cached(key)
+        cached = await self._cached(key) if self._cache_decisions else None
         if cached is not None:
             _audit(package, context, cached, cached=True)
             return cached
@@ -124,7 +128,7 @@ class PackageEvaluator:
         if failed:
             decision = apply_failures(decision, failed, context, self._policy)
         cache = self._cache
-        if cache is not None and not decision.degraded:
+        if cache is not None and self._cache_decisions and not decision.degraded:
             await self._store(cache, key, package, decision)
         self._count(decision, context, failed)
         return decision
