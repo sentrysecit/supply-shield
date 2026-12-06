@@ -12,7 +12,7 @@ from supply_shield.cache import MemoryCache
 from supply_shield.cache.artifacts import ArtifactStore
 from supply_shield.cache.observed import ObservedCache
 from supply_shield.cache.protocol import CacheKind
-from supply_shield.cache.redis import RedisCache
+from supply_shield.cache.redis import CacheInvalidationError, RedisCache
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem
 from supply_shield.core.package_ref import PackageRef
@@ -106,14 +106,16 @@ async def test_redis_set_returns_quietly_when_client_raises() -> None:
 
 
 @pytest.mark.asyncio
-async def test_redis_invalidate_returns_zero_when_client_raises() -> None:
+async def test_redis_invalidate_raises_when_client_raises() -> None:
     client = _make_client()
     client.smembers = AsyncMock(side_effect=redis.ConnectionError("down"))
     client.delete = AsyncMock(side_effect=redis.ConnectionError("down"))
     cache = RedisCache(client)
 
-    assert await cache.invalidate_package(_PACKAGE) == 0
-    assert await cache.invalidate_advisory("GHSA-1") == 0
+    with pytest.raises(CacheInvalidationError):
+        await cache.invalidate_package(_PACKAGE)
+    with pytest.raises(CacheInvalidationError):
+        await cache.invalidate_advisory("GHSA-1")
 
 
 @pytest.mark.asyncio

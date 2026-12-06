@@ -5,7 +5,7 @@ el evaluador pasa la lista, y un detector nuevo no tiene que tocarlo.
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from supply_shield.cache.keys import decision_cache_key
 from supply_shield.cache.protocol import Cache, CacheKind
+from supply_shield.cache.redis import CacheInvalidationError
 from supply_shield.config import DEFAULT_ANALYZER_TIMEOUT_SECONDS
 from supply_shield.core.analyzer import Analyzer, IncompleteAnalysisError
 from supply_shield.core.finding import Finding
@@ -47,12 +48,18 @@ class EvaluationRequest:
     ``revision`` es la revisión (int) o el fingerprint (str) de ``PolicyHolder``:
     entra en la clave para no reutilizar una decisión cuando cambia una excepción.
     ``gate`` se comparte entre peticiones; sin ella cada evaluación usa la suya.
+    ``revision_at_start`` es el valor de ``holder.revision`` (int) cuando se
+    construye el evaluador, usado como guardia de generación para decisiones
+    en vuelo. ``get_current_revision`` devuelve el valor actual de
+    ``holder.revision`` para comparar antes de almacenar o servir.
     """
 
     cache: Cache | None = None
     revision: int | str = 0
     timeout_seconds: float = DEFAULT_ANALYZER_TIMEOUT_SECONDS
     gate: EvaluationGate | None = None
+    revision_at_start: int = 0
+    get_current_revision: Callable[[], int] | None = None
 
 
 class PackageEvaluator:
@@ -76,6 +83,14 @@ class PackageEvaluator:
         self._revision: int | str = options.revision
         self._timeout = options.timeout_seconds
         self._gate = options.gate if options.gate is not None else EvaluationGate()
+        self._revision_at_start = options.revision_at_start
+        self._get_current_revision = options.get_current_revision
+
+    def _generation_still_current(self) -> bool:
+        """Devuelve True si la revisión de la política no cambió desde que se creó el evaluador."""
+        if self._get_current_revision is None:
+            return True
+        return self._get_current_revision() == self._revision_at_start
 
     async def evaluate_package(
         self,
@@ -84,18 +99,23 @@ class PackageEvaluator:
     ) -> PolicyDecision:
         """Decide qué hacer con ``package`` pedido desde ``context``."""
         key = decision_cache_key(package, context.project, revision=self._revision)
-        cached = await self._cached(key)
-        if cached is not None:
-            _audit(package, context, cached, cached=True)
-            return cached
+        if self._generation_still_current():
+            cached = await self._cached(key)
+            if cached is not None:
+                _audit(package, context, cached, cached=True)
+                return cached
         task = await self._start(package, context, key)
         try:
             decision = await asyncio.shield(task)
         finally:
             if task.done():
                 self._gate.inflight.pop(key, None)
-        _audit(package, context, decision, cached=False)
-        return decision
+        if self._generation_still_current():
+            _audit(package, context, decision, cached=False)
+            return decision
+        raise CacheInvalidationError(
+            f"evaluation for {package.purl} computed under stale policy generation"
+        )
 
     async def _start(
         self,
@@ -105,12 +125,13 @@ class PackageEvaluator:
     ) -> asyncio.Task[PolicyDecision]:
         async with self._gate.lock:
             task = self._gate.inflight.get(key)
-            if task is None:
-                task = asyncio.create_task(
-                    self._compute(package, context, key),
-                    name=f"evaluate:{key}",
-                )
-                self._gate.inflight[key] = task
+            if task is not None and self._generation_still_current():
+                return task
+            task = asyncio.create_task(
+                self._compute(package, context, key),
+                name=f"evaluate:{key}",
+            )
+            self._gate.inflight[key] = task
             return task
 
     async def _compute(
@@ -124,7 +145,7 @@ class PackageEvaluator:
         if failed:
             decision = apply_failures(decision, failed, context, self._policy)
         cache = self._cache
-        if cache is not None and not decision.degraded:
+        if cache is not None and not decision.degraded and self._generation_still_current():
             await self._store(cache, key, package, decision)
         self._count(decision, context, failed)
         return decision
