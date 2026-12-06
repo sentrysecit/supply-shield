@@ -139,6 +139,34 @@ async def test_invalidate_advisory_drops_only_entries_tagged_with_it() -> None:
     assert await cache.invalidate_advisory("does-not-exist") == 0
 
 
+async def test_clear_drops_only_the_requested_kind() -> None:
+    cache, _clock = _cache()
+    package = PackageRef.of(Ecosystem.NPM, "lodash", "4.17.20")
+    await cache.set(metadata_cache_key(package), "meta", kind=CacheKind.METADATA, package=package)
+    await cache.set(
+        decision_cache_key(package, "billing"), "block", kind=CacheKind.DECISIONS, package=package
+    )
+
+    removed = await cache.clear(CacheKind.DECISIONS)
+
+    assert removed == 1
+    assert await cache.get(decision_cache_key(package, "billing")) is None
+    assert await cache.get(metadata_cache_key(package)) == "meta"
+    assert await cache.clear(CacheKind.DECISIONS) == 0
+
+
+async def test_clear_without_a_kind_drops_everything() -> None:
+    cache, _clock = _cache()
+    await cache.set("meta", "a", kind=CacheKind.METADATA)
+    await cache.set("decisions", "b", kind=CacheKind.DECISIONS)
+
+    removed = await cache.clear()
+
+    assert removed == 2
+    assert await cache.get("meta") is None
+    assert await cache.get("decisions") is None
+
+
 async def test_replacing_a_key_forgets_the_previous_advisory() -> None:
     cache, _clock = _cache()
     package = PackageRef.of(Ecosystem.NPM, "lodash", "4.17.21")

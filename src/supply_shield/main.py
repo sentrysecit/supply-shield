@@ -2,8 +2,10 @@
 
 import asyncio
 import contextlib
+import hashlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import redis.asyncio as redis
@@ -28,7 +30,9 @@ from supply_shield.api.rate_limit import (
 from supply_shield.api.request_id import RequestIdMiddleware
 from supply_shield.api.security_headers import SecurityHeadersMiddleware
 from supply_shield.cache import MemoryCache
+from supply_shield.cache.artifacts import ArtifactStore
 from supply_shield.cache.observed import ObservedCache
+from supply_shield.cache.redis import RedisCache
 from supply_shield.config import Settings, get_settings
 from supply_shield.core.evaluator import EvaluationGate
 from supply_shield.db import get_session_factory, init_engine
@@ -107,9 +111,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     config: admin.AdminConfig = app.state.admin_config
     task: asyncio.Task[None] | None = None
     if repository is not None:
-        await safe_refresh(holder, repository)
+        await safe_refresh(holder, repository, app=app)
         task = asyncio.create_task(
-            refresh_loop(holder, repository, interval_seconds=config.refresh_seconds),
+            refresh_loop(holder, repository, interval_seconds=config.refresh_seconds, app=app),
             name="policy-exceptions-refresh",
         )
     try:
@@ -128,6 +132,62 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         rate_limit_redis: redis.Redis | None = getattr(app.state, "rate_limit_redis", None)
         if rate_limit_redis is not None:
             await rate_limit_redis.aclose()
+        decision_cache: ObservedCache | None = getattr(app.state, "decision_cache", None)
+        if decision_cache is not None:
+            await decision_cache.close()
+
+
+def _file_digest(path: Path | str) -> str:
+    """SHA256 de un archivo, o ``missing`` si no existe (sin lanzar excepción)."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+    except (FileNotFoundError, OSError):
+        return "missing"
+
+
+def _dir_digest(path: Path | str) -> str:
+    """SHA256 de todos los archivos de un directorio, ordenados por ruta relativa.
+
+    Directorio ausente -> ``missing``. Nunca lanza excepción.
+    """
+    root = Path(path)
+    if not root.is_dir():
+        return "missing"
+    h = hashlib.sha256()
+    for file in sorted(p for p in root.rglob("*") if p.is_file()):
+        try:
+            rel = file.relative_to(root)
+            h.update(str(rel).encode())
+            h.update(file.read_bytes())
+        except OSError:
+            continue
+    return h.hexdigest()[:16]
+
+
+def _analyzer_identity(settings: Settings) -> str:
+    """Identidad determinista de todo lo que mueve un hallazgo de analizador.
+
+    Se calcula una vez al arranque (no por petición) y agrupa umbrales de
+    typosquatting, dias de cooldown y de paquete nuevo, version maxima de
+    paquete nuevo, lista de proyectos, lista de paquetes populares y
+    allowlist de typosquatting.
+    """
+    thresholds = (
+        settings.typosquatting_report_threshold,
+        settings.typosquatting_medium_threshold,
+        settings.typosquatting_high_threshold,
+        settings.typosquatting_critical_threshold,
+    )
+    parts = [
+        f"cooldown_days={settings.heuristics_cooldown_days}",
+        f"new_package_days={settings.heuristics_new_package_days}",
+        f"new_package_max_versions={settings.heuristics_new_package_max_versions}",
+        f"typosquatting_thresholds={thresholds}",
+        f"projects={_file_digest(settings.projects_file)}",
+        f"popular={_dir_digest(settings.popular_packages_dir)}",
+        f"allowlist={_file_digest(settings.typosquatting_allowlist_file)}",
+    ]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
 def _init_analyzers(app: FastAPI, settings: Settings) -> None:
@@ -144,9 +204,15 @@ def _init_analyzers(app: FastAPI, settings: Settings) -> None:
     app.state.osv_client = vulnerability.client
     app.state.analyzers = (app.state.typosquatting_analyzer, vulnerability, malware)
     app.state.dependency_confusion = DependencyConfusionAnalyzer(settings.projects_file)
-    app.state.decision_cache = ObservedCache(MemoryCache.from_settings(settings))
+    if settings.cache_backend == "redis":
+        decision_cache = ObservedCache(RedisCache.from_settings(settings))
+    else:
+        decision_cache = ObservedCache(MemoryCache.from_settings(settings))
+    app.state.decision_cache = decision_cache
+    app.state.artifact_store = ArtifactStore(settings) if settings.artifact_cache_enabled else None
     app.state.evaluation_gate = EvaluationGate()
     app.state.analyzer_timeout_seconds = settings.analyzer_timeout_seconds
+    app.state.analyzer_identity = _analyzer_identity(settings)
 
 
 def _init_rate_limiter(app: FastAPI, settings: Settings) -> None:

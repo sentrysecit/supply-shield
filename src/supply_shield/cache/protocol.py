@@ -45,3 +45,7 @@ class Cache(Protocol):
     async def invalidate_advisory(self, advisory_id: str) -> int:
         """Descarta lo etiquetado con este aviso y devuelve cuántas entradas quitó."""
         ...
+
+    async def clear(self, kind: CacheKind | None = None) -> int:
+        """Descarta todas las entradas, o solo las de ``kind``, y devuelve cuántas quitó."""
+        ...

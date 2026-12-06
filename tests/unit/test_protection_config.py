@@ -16,6 +16,10 @@ _VARIABLES = (
     "SUPPLY_SHIELD_RATE_LIMIT_BACKEND",
     "SUPPLY_SHIELD_DOWNLOAD_MAX_SECONDS",
     "SUPPLY_SHIELD_EXPOSE_DOCS",
+    "SUPPLY_SHIELD_ARTIFACT_CACHE_ENABLED",
+    "SUPPLY_SHIELD_ARTIFACTS_MAX_BYTES",
+    "SUPPLY_SHIELD_CACHE_BACKEND",
+    "SUPPLY_SHIELD_CACHE_REDIS_TIMEOUT_SECONDS",
 )
 
 
@@ -69,11 +73,12 @@ _TIMEOUTS = (
     "upstream_read_timeout_seconds",
     "osv_timeout_seconds",
     "analyzer_timeout_seconds",
+    "cache_redis_timeout_seconds",
 )
 
 
 @pytest.mark.parametrize("field", _TIMEOUTS)
-@pytest.mark.parametrize("value", ["inf", "-inf", "nan", 1e308, "", " "])
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan", 1e308, 1e400, "", " "])
 def test_timeouts_reject_infinite_and_absurd_values(field: str, value: object) -> None:
     with pytest.raises(ValidationError):
         Settings.model_validate({"_env_file": None, field: value})
@@ -138,3 +143,74 @@ def test_production_redis_rate_limit_with_tls_and_credentials_is_valid(url: str)
 def test_development_and_memory_backend_accept_plain_redis() -> None:
     assert Settings(_env_file=None, rate_limit_backend="redis").redis_url.startswith("redis://")
     assert Settings(_env_file=None, environment="production").rate_limit_backend == "memory"
+
+
+def test_cache_settings_defaults() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.artifact_cache_enabled is False
+    assert settings.artifacts_max_bytes == 2 * 1024**3
+    assert settings.cache_backend == "memory"
+    assert settings.cache_redis_timeout_seconds == 0.25
+
+
+def test_cache_settings_are_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SUPPLY_SHIELD_ARTIFACT_CACHE_ENABLED", "true")
+    monkeypatch.setenv("SUPPLY_SHIELD_ARTIFACTS_MAX_BYTES", "1048576")
+    monkeypatch.setenv("SUPPLY_SHIELD_CACHE_BACKEND", "redis")
+    monkeypatch.setenv("SUPPLY_SHIELD_CACHE_REDIS_TIMEOUT_SECONDS", "1.5")
+    settings = Settings(_env_file=None)
+    assert settings.artifact_cache_enabled is True
+    assert settings.artifacts_max_bytes == 1048576
+    assert settings.cache_backend == "redis"
+    assert settings.cache_redis_timeout_seconds == 1.5
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("artifacts_max_bytes", 0),
+        ("artifacts_max_bytes", -1),
+        ("cache_redis_timeout_seconds", 0),
+        ("cache_redis_timeout_seconds", -1),
+        ("cache_backend", "memcached"),
+    ],
+)
+def test_cache_settings_reject_invalid_values(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"_env_file": None, field: value})
+
+
+@pytest.mark.parametrize("value", ["", " ", "not-a-number"])
+def test_cache_redis_timeout_rejects_non_numeric_values(value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"_env_file": None, "cache_redis_timeout_seconds": value})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://localhost:6379/0",
+        "redis://:pw@localhost:6379/0",
+    ],
+)
+def test_production_redis_cache_backend_requires_tls_and_credentials(url: str) -> None:
+    with pytest.raises(ValidationError, match="rediss"):
+        Settings(
+            _env_file=None,
+            environment="production",
+            cache_backend="redis",
+            redis_url=url,
+        )
+
+
+def test_production_redis_cache_backend_with_tls_and_credentials_is_valid() -> None:
+    settings = Settings(
+        _env_file=None,
+        environment="production",
+        cache_backend="redis",
+        redis_url="rediss://:pw@host:6379/0",
+    )
+    assert settings.cache_backend == "redis"
+    assert settings.redis_url == "rediss://:pw@host:6379/0"

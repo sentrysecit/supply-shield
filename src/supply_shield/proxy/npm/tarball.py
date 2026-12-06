@@ -1,6 +1,6 @@
 """Resolución y descarga verificada de tarballs npm (sobre D1-1)."""
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import httpx
 import structlog
@@ -9,6 +9,9 @@ from supply_shield.config import Settings
 from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.metrics import record_upstream_error
 from supply_shield.proxy.download import UpstreamDownload, open_upstream_download
+
+if TYPE_CHECKING:
+    from supply_shield.cache.artifacts import ArtifactWriter
 from supply_shield.proxy.npm.packument import (
     ExpectedDigest,
     expected_digest,
@@ -106,8 +109,14 @@ async def open_tarball(
     client: httpx.AsyncClient,
     tarball: ResolvedTarball,
     settings: Settings,
+    *,
+    writer: "ArtifactWriter | None" = None,
 ) -> UpstreamDownload:
-    """Abre la descarga del tarball y la valida antes de responder al cliente (D1-1)."""
+    """Abre la descarga del tarball y la valida antes de responder al cliente (D1-1).
+
+    Con ``writer`` los bytes reenviados se copian a la caché; ese temporal solo se
+    publica si el digest del tarball coincide con el que publicó el registro.
+    """
     _log.info("npm.tarball.stream_start", url=tarball.url)
     return await open_upstream_download(
         client,
@@ -115,4 +124,5 @@ async def open_tarball(
         tarball.digest.hex,
         settings,
         algorithm=tarball.digest.algorithm,
+        writer=writer,
     )
