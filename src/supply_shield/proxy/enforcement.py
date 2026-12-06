@@ -33,7 +33,7 @@ from supply_shield.analyzers.heuristics import (
 from supply_shield.analyzers.vulnerabilities.client import OsvClient
 from supply_shield.cache import MemoryCache
 from supply_shield.cache.observed import ObservedCache
-from supply_shield.cache.protocol import Cache
+from supply_shield.cache.protocol import Cache, CacheKind
 from supply_shield.cache.redis import RedisCache
 from supply_shield.config import DEFAULT_ANALYZER_TIMEOUT_SECONDS, Settings
 from supply_shield.core.analyzer import Analyzer
@@ -45,7 +45,7 @@ from supply_shield.core.policy_decision import PolicyDecision
 from supply_shield.core.request_context import RequestContext
 from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.policy.holder import PolicyHolder
-from supply_shield.policy.models import Policy
+from supply_shield.policy.models import Policy, PolicyException
 from supply_shield.proxy.npm.packument import versions_of
 
 if TYPE_CHECKING:
@@ -101,6 +101,9 @@ def build_evaluator(
     else:
         policy = Policy()
         revision = 0
+    identity = getattr(state, "analyzer_identity", None)
+    if isinstance(identity, str) and identity:
+        revision = f"{revision}:a{identity}"
     raw = getattr(state, "analyzers", ())
     timeout = getattr(state, "analyzer_timeout_seconds", DEFAULT_ANALYZER_TIMEOUT_SECONDS)
     if isinstance(timeout, bool) or not isinstance(timeout, int | float):
@@ -415,6 +418,42 @@ def _decision_cache(state: object) -> Cache | None:
     if isinstance(candidate, MemoryCache | RedisCache | ObservedCache):
         return candidate
     return None
+
+
+async def flush_policy_decisions(app: object, exceptions: Iterable[PolicyException]) -> None:
+    """Descarta decisiones cacheadas afectadas por excepciones creadas/revocadas.
+
+    Usa la API de invalidación existente (``invalidate_package`` /
+    ``invalidate_advisory``) sin indización nueva. Una excepción que nombra un
+    paquete solo descarta las decisiones de ese nombre. Una excepción que solo
+    nombra un aviso cubre cualquier paquete, y una decisión cacheada sin
+    hallazgos no está indexada por aviso: esa debe descartar la caché de
+    decisiones completa, o un ``ALLOW`` anterior al hallazgo sobreviviría.
+    """
+    cache = _decision_cache(getattr(app, "state", None))
+    if cache is None:
+        return
+    for exception in exceptions:
+        if exception.package is not None:
+            await cache.invalidate_package(exception.package)
+            if exception.advisory is not None:
+                await cache.invalidate_advisory(exception.advisory)
+        elif exception.advisory is not None:
+            await cache.clear(CacheKind.DECISIONS)
+
+
+async def clear_decision_cache(app: object) -> None:
+    """Descarta todas las decisiones cacheadas cuando cambia la política base.
+
+    Un reemplazo de la política base puede afectar a cualquier paquete, así que
+    la invalidación por paquete o aviso no lo cubre: se descarta la caché de
+    decisiones completa, dentro del mismo candado con el que se publica la
+    política. Es una operación de administración poco frecuente.
+    """
+    cache = _decision_cache(getattr(app, "state", None))
+    if cache is None:
+        return
+    await cache.clear(CacheKind.DECISIONS)
 
 
 def _upload_time(raw: str | None) -> datetime | None:
