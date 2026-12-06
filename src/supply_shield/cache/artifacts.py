@@ -184,7 +184,12 @@ class ArtifactWriter:
         handle = self._handle
         if handle is None or self._failed:
             return
-        if not self._store._try_reserve(len(chunk)):
+        try:
+            reserved = self._store._try_reserve(len(chunk))
+        except OSError as error:
+            self._fail("reserve", error)
+            return
+        if not reserved:
             self._skip_cache()
             return
         try:
@@ -204,12 +209,16 @@ class ArtifactWriter:
         handle, self._handle = self._handle, None
         if handle is not None:
             try:
-                await asyncio.to_thread(handle.close)
-            except OSError as error:
-                self._fail("commit", error)
-                return
-            await self._publish()
-        self._release_reservation()
+                try:
+                    await asyncio.to_thread(handle.close)
+                except OSError as error:
+                    self._fail("commit", error)
+                    return
+                await self._publish()
+            finally:
+                self._release_reservation()
+        else:
+            self._release_reservation()
 
     async def abort(self) -> None:
         """Descarta el temporal; nunca lanza, aunque el disco falle."""
