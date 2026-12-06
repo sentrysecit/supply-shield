@@ -247,6 +247,12 @@ async def _serve_tarball(
             refused = PackageRef.of(Ecosystem.NPM, package, tarball.version)
             return blocked_response(refused, decision)
         action = DecisionAction.ALLOW if decision is None else decision.action
+        on_verified = make_verified_recorder(
+            request.app,
+            proxy.context,
+            PackageRef.of(Ecosystem.NPM, package, tarball.version),
+            decision,
+        )
         identity = f"{PackageRef.of(Ecosystem.NPM, package, tarball.version).identity}:{filename}"
         algorithm = tarball.digest.algorithm
         digest = tarball.digest.hex
@@ -258,8 +264,10 @@ async def _serve_tarball(
                 filename=filename,
                 project=project,
             )
-            return cached_response(cached, headers={DECISION_HEADER: action.value})
-        writer = download_writer(store, algorithm, digest, identity)
+            return cached_response(
+                cached, headers={DECISION_HEADER: action.value}, on_verified=on_verified
+            )
+        writer = await download_writer(store, algorithm, digest, identity)
         download = await open_tarball(proxy.client, tarball, proxy.settings, writer=writer)
     except _HANDLED_ERRORS as error:
         if writer is not None:
@@ -271,12 +279,10 @@ async def _serve_tarball(
             filename=filename,
             project=project,
         )
-    on_verified = make_verified_recorder(
-        request.app,
-        proxy.context,
-        PackageRef.of(Ecosystem.NPM, package, tarball.version),
-        decision,
-    )
+    except BaseException:
+        if writer is not None:
+            await writer.abort()
+        raise
     _log.info("npm.tarball.streaming", package=package, filename=filename)
     return verified_response(
         download, headers={DECISION_HEADER: action.value}, on_verified=on_verified
