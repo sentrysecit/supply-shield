@@ -1,0 +1,176 @@
+# Ejemplo de workflow de GitHub Actions con Supply-Shield (D2-5).
+#
+# Cómo usarlo en tu repositorio:
+#   1. Copia este archivo a `.github/workflows/supply-shield.yml`.
+#   2. Conserva solo el job que corresponda a tu stack (Node.js, Python o ambos).
+#   3. Configura en Settings -> Secrets and variables -> Actions:
+#        - Variable `SUPPLY_SHIELD_URL`     (ej. https://proxy.example.com, sin /npm ni /pypi)
+#        - Variable `SUPPLY_SHIELD_PROJECT` (ej. frontend o backend, tal como está en projects.yaml)
+#        - Secreto  `SUPPLY_SHIELD_TOKEN`   (generado con scripts/create_project_token.py)
+#   4. Antes de activar el workflow en un repo existente, regenera el lockfile contra el
+#      proxy para que las URLs/fuentes no apunten a npmjs.org ni a pypi.org:
+#        - npm:    `npm install --package-lock-only` (con `.npmrc` apuntando al proxy)
+#        - uv:     `uv lock` (con `UV_DEFAULT_INDEX` apuntando al proxy; sin esto,
+#                  `uv sync --locked` falla o descarga directo de `files.pythonhosted.org`)
+#        - poetry: `poetry lock` (con Supply-Shield configurado como fuente `primary`)
+#
+# Por defecto ambos jobs escanean el lockfile contra `POST /api/v1/scan` para evaluar con
+# exactamente la misma política (`policy.yaml`), listas de typosquatting y excepciones
+# aprobadas que aplica el servidor del proxy. Consulta `docs/clientes.md` para más detalles.
+
+name: Dependencies via Supply-Shield
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Ejemplo 1: proyecto Node.js (npm / pnpm) + `POST /api/v1/scan`
+  # ---------------------------------------------------------------------------
+  node-dependencies:
+    name: Install & scan Node.js dependencies
+    runs-on: ubuntu-latest
+    env:
+      SUPPLY_SHIELD_URL: ${{ vars.SUPPLY_SHIELD_URL }}
+      SUPPLY_SHIELD_PROJECT: ${{ vars.SUPPLY_SHIELD_PROJECT || 'frontend' }}
+      SUPPLY_SHIELD_TOKEN: ${{ secrets.SUPPLY_SHIELD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Configure .npmrc to use Supply-Shield proxy
+        run: |
+          set -euo pipefail
+          proxy_url="${SUPPLY_SHIELD_URL%/}"
+          proxy_host_path="${proxy_url#http://}"
+          proxy_host_path="${proxy_host_path#https://}"
+          cat > .npmrc <<EOF
+          registry=${proxy_url}/npm/
+          //${proxy_host_path}/npm/:_authToken=\${SUPPLY_SHIELD_TOKEN}
+          always-auth=true
+          audit=false
+          fund=false
+          EOF
+
+      - name: Install dependencies through Supply-Shield
+        run: |
+          npm ci --prefer-online
+          # Con pnpm, reemplaza la línea anterior por:
+          # pnpm install --frozen-lockfile
+
+      - name: Scan lockfile via Supply-Shield HTTP API
+        run: |
+          set -euo pipefail
+          proxy_url="${SUPPLY_SHIELD_URL%/}"
+          curl -sfS \
+            -X POST "${proxy_url}/api/v1/scan?filename=package-lock.json" \
+            -H "Authorization: Bearer ${SUPPLY_SHIELD_TOKEN}" \
+            -H "X-Build-Id: ${GITHUB_RUN_ID}" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @package-lock.json \
+            -o supply-shield-node-report.json
+          jq -e '.blocked == false' supply-shield-node-report.json
+
+      # Alternativa con el CLI local (`supply-shield scan`):
+      # Solo recomendable si montas la misma política y listas de datos del servidor; sin
+      # esos archivos el CLI usa `Policy()` por defecto, desactiva typosquatting y, sin
+      # `SUPPLY_SHIELD_DATABASE_URL`, omite las excepciones aprobadas (ver docs/clientes.md).
+      # - uses: astral-sh/setup-uv@v10.4.0
+      # - name: Scan lockfile with supply-shield CLI
+      #   env:
+      #     SUPPLY_SHIELD_POLICY_FILE: /ruta/a/policy.yaml
+      #     SUPPLY_SHIELD_POPULAR_PACKAGES_DIR: /ruta/a/data/popular
+      #     SUPPLY_SHIELD_TYPOSQUATTING_ALLOWLIST_FILE: /ruta/a/data/typosquatting/allowlist.yaml
+      #   run: |
+      #     set -euo pipefail
+      #     uvx --from "git+https://github.com/sentrysecit/supply-shield.git@v0.1.0" \
+      #       supply-shield scan package-lock.json \
+      #       --project "$SUPPLY_SHIELD_PROJECT" \
+      #       --format json > supply-shield-node-report.json
+
+      - name: Upload Node.js SBOM & scan report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: supply-shield-node-report
+          path: supply-shield-node-report.json
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Ejemplo 2: proyecto Python (uv / pip) + `POST /api/v1/scan`
+  # ---------------------------------------------------------------------------
+  python-dependencies:
+    name: Install & scan Python dependencies
+    runs-on: ubuntu-latest
+    env:
+      SUPPLY_SHIELD_URL: ${{ vars.SUPPLY_SHIELD_URL }}
+      SUPPLY_SHIELD_PROJECT: ${{ vars.SUPPLY_SHIELD_PROJECT || 'backend' }}
+      SUPPLY_SHIELD_TOKEN: ${{ secrets.SUPPLY_SHIELD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies through Supply-Shield (uv)
+        run: |
+          set -euo pipefail
+          proxy_url="${SUPPLY_SHIELD_URL%/}"
+          scheme="${proxy_url%%://*}"
+          host="${proxy_url#*://}"
+          # Requisito: `uv.lock` debe haberse regenerado con `uv lock` contra este índice;
+          # de lo contrario `--locked` falla o descarga directo desde files.pythonhosted.org.
+          export UV_DEFAULT_INDEX="${scheme}://${SUPPLY_SHIELD_PROJECT}:${SUPPLY_SHIELD_TOKEN}@${host}/pypi/simple"
+          uv sync --locked --no-cache
+          # Con pip, usa en su lugar:
+          # export PIP_INDEX_URL="${scheme}://${SUPPLY_SHIELD_PROJECT}:${SUPPLY_SHIELD_TOKEN}@${host}/pypi/simple"
+          # pip install --no-cache-dir --require-hashes -r requirements.txt
+
+      - name: Scan lockfile via Supply-Shield HTTP API
+        run: |
+          set -euo pipefail
+          proxy_url="${SUPPLY_SHIELD_URL%/}"
+          curl -sfS \
+            -X POST "${proxy_url}/api/v1/scan?filename=uv.lock" \
+            -H "Authorization: Bearer ${SUPPLY_SHIELD_TOKEN}" \
+            -H "X-Build-Id: ${GITHUB_RUN_ID}" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @uv.lock \
+            -o supply-shield-python-report.json
+          jq -e '.blocked == false' supply-shield-python-report.json
+
+      # Alternativa con el CLI local (`supply-shield scan`):
+      # Requiere apuntar a la misma política, listas de typosquatting y BD del servidor
+      # para reflejar las decisiones del proxy (ver limitaciones en docs/clientes.md).
+      # - name: Scan lockfile with supply-shield CLI
+      #   env:
+      #     SUPPLY_SHIELD_POLICY_FILE: /ruta/a/policy.yaml
+      #     SUPPLY_SHIELD_POPULAR_PACKAGES_DIR: /ruta/a/data/popular
+      #     SUPPLY_SHIELD_TYPOSQUATTING_ALLOWLIST_FILE: /ruta/a/data/typosquatting/allowlist.yaml
+      #   run: |
+      #     set -euo pipefail
+      #     uvx --from "git+https://github.com/sentrysecit/supply-shield.git@v0.1.0" \
+      #       supply-shield scan uv.lock \
+      #       --project "$SUPPLY_SHIELD_PROJECT" \
+      #       --format json > supply-shield-python-report.json
+
+      - name: Upload Python SBOM & scan report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: supply-shield-python-report
+          path: supply-shield-python-report.json
+          if-no-files-found: warn
