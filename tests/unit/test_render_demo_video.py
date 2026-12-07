@@ -18,6 +18,7 @@ from render_demo_video import (
     LINGER_SECONDS,
     MAX_GAP_SECONDS,
     MIN_LINE_SECONDS,
+    SummaryDict,
     STEP_COLOR,
     STEP_FONT_SIZE,
     SUMMARY_LABEL_COLOR,
@@ -77,8 +78,7 @@ class TestParseTranscript:
 
     def test_classifies_blocked_and_rule(self, tmp_path: Path) -> None:
         content = (
-            '{"t": 0.0, "line": "  rule: typosquatting"}\n'
-            '{"t": 1.0, "line": "  RESULT: BLOCKED"}'
+            '{"t": 0.0, "line": "  rule: typosquatting"}\n{"t": 1.0, "line": "  RESULT: BLOCKED"}'
         )
         p = tmp_path / "test.jsonl"
         p.write_text(content)
@@ -265,6 +265,7 @@ class TestColorContrast:
         def lin(c: float) -> float:
             c = c / 255.0
             return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
         return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 
     @staticmethod
@@ -340,13 +341,79 @@ class TestNoAuthorCourseMetadata:
         p = tmp_path / "test.jsonl"
         p.write_text(content)
         lines = parse_transcript(p)
-        scenes = build_scenes(lines, {
-            "allowed": 0, "blocked": 0, "rules": {},
-            "sbom_components": 0, "sbom_format": "", "sbom_version": "",
-            "sbom_blocked": False, "component_lines": []
-        })
+        scenes = build_scenes(
+            lines,
+            {
+                "allowed": 0,
+                "blocked": 0,
+                "rules": {},
+                "sbom_components": 0,
+                "sbom_format": "",
+                "sbom_version": "",
+                "sbom_blocked": False,
+                "component_lines": [],
+            },
+        )
         assert scenes[0].name == "terminal"
         assert scenes[0].start_frame == 0
+
+
+class TestFirstFrameContent:
+    """Pruebas de que el primer fotograma muestra STEP 0."""
+
+    def test_first_frame_contains_step0(self, tmp_path: Path) -> None:
+        content = (
+            '{"t": 0.0, "line": "Supply-Shield - demo final (T-1)"}\n'
+            '{"t": 0.0, "line": "proxy: http://127.0.0.1:8000 - token: ss_***"}\n'
+            '{"t": 0.0, "line": "salida: .demo/transcript.txt y transcript.jsonl"}\n'
+            '{"t": 0.0, "line": "STEP 0 - Laboratorio local aislado"}\n'
+            '{"t": 1.0, "line": "  docker: ok"}'
+        )
+        p = tmp_path / "test.jsonl"
+        p.write_text(content)
+        lines = parse_transcript(p)
+        # La primera línea debe ser STEP 0 (metadatos iniciales omitidos)
+        assert lines[0].text == "STEP 0 - Laboratorio local aislado"
+        assert lines[0].is_step
+        # Tiempo renormalizado a 0
+        assert lines[0].shown_at == 0.0
+        scenes = build_scenes(
+            lines,
+            {
+                "allowed": 0,
+                "blocked": 0,
+                "rules": {},
+                "sbom_components": 0,
+                "sbom_format": "",
+                "sbom_version": "",
+                "sbom_blocked": False,
+                "component_lines": [],
+            },
+        )
+        assert scenes[0].name == "terminal"
+        assert scenes[0].start_frame == 0
+
+    def test_summary_uses_ascii_version_spec(self) -> None:
+        summary = {
+            "allowed": 0,
+            "blocked": 0,
+            "rules": {},
+            "sbom_components": 5,
+            "sbom_format": "CycloneDX",
+            "sbom_version": "1.6",
+            "sbom_blocked": False,
+            "component_lines": [],
+        }
+        scene = SummaryScene(summary)
+        frame = scene.frame_bytes()
+        assert isinstance(frame, bytes)
+        # El fix usa "Version spec" (ASCII) no "Versión spec"
+        # Se verifica que el código fuente no contenga el carácter ó
+        import render_demo_video as m
+        import inspect
+        source = inspect.getsource(m.SummaryScene.frame_bytes)
+        assert "Version spec" in source
+        assert "Versión spec" not in source
 
 
 if __name__ == "__main__":

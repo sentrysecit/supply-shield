@@ -132,7 +132,7 @@ def parse_transcript(path: Path) -> list[TranscriptLine]:
     if not raw.strip():
         msg = f"la transcripción {path} está vacía"
         raise TranscriptError(msg)
-    lines: list[TranscriptLine] = []
+    raw_lines: list[TranscriptLine] = []
     for number, raw_line in enumerate(raw.splitlines(), start=1):
         if not raw_line.strip():
             msg = f"línea {number}: vacía, se esperaba un objeto JSON"
@@ -162,14 +162,14 @@ def parse_transcript(path: Path) -> list[TranscriptLine]:
             msg = f"línea {number}: 'line' debe ser una cadena de texto"
             raise TranscriptError(msg)
         cleaned = clean_text(text)
-        previous = lines[-1].shown_at if lines else None
+        previous = raw_lines[-1].shown_at if raw_lines else None
         shown = reveal_at(moment, previous)
         is_step = bool(_STEP_RE.match(cleaned))
         is_allowed = bool(_RESULT_ALLOWED_RE.search(cleaned))
         is_blocked = bool(_RESULT_BLOCKED_RE.search(cleaned))
         rule_match = _RULE_RE.search(cleaned)
         rule = rule_match.group(1) if rule_match else None
-        lines.append(
+        raw_lines.append(
             TranscriptLine(
                 shown_at=shown,
                 text=cleaned,
@@ -179,6 +179,23 @@ def parse_transcript(path: Path) -> list[TranscriptLine]:
                 rule=rule,
             )
         )
+    # Empezar desde la primera línea STEP (omitir metadatos iniciales)
+    first_step_idx = next((i for i, l in enumerate(raw_lines) if l.is_step), 0)
+    lines = raw_lines[first_step_idx:]
+    # Renormalizar tiempos para que la primera línea empiece en 0
+    if lines:
+        base = lines[0].shown_at
+        lines = [
+            TranscriptLine(
+                shown_at=l.shown_at - base,
+                text=l.text,
+                is_step=l.is_step,
+                is_allowed=l.is_allowed,
+                is_blocked=l.is_blocked,
+                rule=l.rule,
+            )
+            for l in lines
+        ]
     return lines
 
 
