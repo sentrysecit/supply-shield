@@ -99,36 +99,36 @@ _WHEEL_FILE = {
 }
 
 
-def _release_scripts(payload: object, version: str = "1.0") -> dict[str, str] | None:
+def _release_sdist_only(payload: object, version: str = "1.0") -> bool | None:
     metadata = parse_pypi_metadata("demo", payload)
     for release in metadata.versions:
         if release.version == version:
-            return release.scripts
-    return {}
+            return release.sdist_only
+    return None
 
 
-def test_sdist_only_release_gets_the_sdist_only_script() -> None:
+def test_sdist_only_release_gets_sdist_only_flag() -> None:
     payload = {
         "info": {"version": "1.0", "author": "Someone"},
         "releases": {"1.0": [_SDIST_FILE]},
     }
-    assert _release_scripts(payload) == {"sdist-only": "release offers no wheel"}
+    assert _release_sdist_only(payload) is True
 
 
-def test_wheel_and_sdist_release_gets_no_script() -> None:
+def test_wheel_and_sdist_release_gets_no_sdist_flag() -> None:
     payload = {
         "info": {"version": "2.0", "author": "Someone"},
         "releases": {"2.0": [_WHEEL_FILE, _SDIST_FILE]},
     }
-    assert _release_scripts(payload, "2.0") == {}
+    assert _release_sdist_only(payload, "2.0") is False
 
 
-def test_empty_releases_list_yields_no_script() -> None:
+def test_empty_releases_list_yields_no_sdist_flag() -> None:
     payload = {
         "info": {"version": "1.0", "author": "Someone"},
         "releases": {"1.0": []},
     }
-    assert _release_scripts(payload) == {}
+    assert _release_sdist_only(payload) is False
 
 
 @pytest.mark.parametrize(
@@ -140,9 +140,9 @@ def test_empty_releases_list_yields_no_script() -> None:
         42,
     ],
 )
-def test_malformed_file_entries_yield_no_script(bad_entry: object) -> None:
+def test_malformed_file_entries_yield_no_sdist_flag(bad_entry: object) -> None:
     payload = {
         "info": {"version": "1.0", "author": "Someone"},
         "releases": {"1.0": [_SDIST_FILE, bad_entry]},
     }
-    assert _release_scripts(payload) == {}
+    assert _release_sdist_only(payload) is False

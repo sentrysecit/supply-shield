@@ -4,28 +4,45 @@ from packaging.version import InvalidVersion, Version
 
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, Finding, PackageRef, RequestContext, Severity
+from supply_shield.core.package_release import PackageRelease
 from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.policy.rules import Rule
 
 _RISKY_SCRIPTS = {"preinstall", "install", "postinstall"}
 
 
-def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> dict[str, str]:
-    if version is None:
-        return metadata.scripts
+def _find_release(
+    metadata: UpstreamMetadata, version: str, target: Version | None
+) -> PackageRelease | None:
     for release in metadata.versions:
         if release.version == version:
-            if release.scripts is not None:
-                return release.scripts
-            return metadata.scripts
-        try:
-            if Version(release.version) == Version(version):
-                if release.scripts is not None:
-                    return release.scripts
-                return metadata.scripts
-        except InvalidVersion:
-            continue
-    return metadata.scripts
+            return release
+        if target is not None:
+            try:
+                if Version(release.version) == target:
+                    return release
+            except InvalidVersion:
+                continue
+    return None
+
+
+def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> tuple[dict[str, str], bool]:
+    """Devuelve (scripts, sdist_only) para la versión solicitada.
+
+    Coincidencia exacta primero, equivalencia PEP 440 después.
+    Cuando un release no trae scripts, cae al fallback metadata.scripts.
+    """
+    if version is None:
+        return metadata.scripts, False
+    try:
+        target = Version(version)
+    except InvalidVersion:
+        target = None
+    release = _find_release(metadata, version, target)
+    if release is None:
+        return metadata.scripts, False
+    scripts = release.scripts if release.scripts is not None else metadata.scripts
+    return scripts, release.sdist_only
 
 
 class InstallScriptsAnalyzer:
@@ -36,7 +53,7 @@ class InstallScriptsAnalyzer:
         self.metadata = metadata
 
     async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
-        scripts = _scripts_for(self.metadata, package.version)
+        scripts, sdist_only = _scripts_for(self.metadata, package.version)
         ecosystem = self.metadata.package.ecosystem
         if ecosystem == Ecosystem.NPM:
             declared = set(scripts.keys()) & _RISKY_SCRIPTS
@@ -52,8 +69,8 @@ class InstallScriptsAnalyzer:
                         package=package,
                     )
                 ]
-        elif ecosystem == Ecosystem.PYPI and scripts:
-            if "sdist-only" in scripts:
+        elif ecosystem == Ecosystem.PYPI:
+            if sdist_only:
                 return [
                     Finding(
                         rule="install_scripts",
@@ -63,13 +80,14 @@ class InstallScriptsAnalyzer:
                         package=package,
                     )
                 ]
-            return [
-                Finding(
-                    rule="install_scripts",
-                    severity=Severity.CRITICAL,
-                    source="heuristics",
-                    detail="PyPI package declares install logic",
-                    package=package,
-                )
-            ]
+            if scripts:
+                return [
+                    Finding(
+                        rule="install_scripts",
+                        severity=Severity.CRITICAL,
+                        source="heuristics",
+                        detail="PyPI package declares install logic",
+                        package=package,
+                    )
+                ]
         return []
