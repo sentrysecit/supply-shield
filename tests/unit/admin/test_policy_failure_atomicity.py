@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
+from uuid import UUID
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from fastapi import FastAPI
 from structlog.typing import EventDict
 
 from supply_shield.api.admin import sync
+from supply_shield.api.admin.decisions import MAX_PAGE_SIZE
 from supply_shield.cache.keys import decision_cache_key
 from supply_shield.cache.redis import CacheInvalidationError, RedisCache
 from supply_shield.config import Settings
@@ -25,7 +27,13 @@ from supply_shield.core import (
     Severity,
 )
 from supply_shield.core.evaluator import PackageEvaluator
-from supply_shield.db.repository import ExceptionDraft, ExceptionRevocation, SqlAdminRepository
+from supply_shield.db.repository import (
+    ExceptionDraft,
+    ExceptionQuery,
+    ExceptionRevocation,
+    ExceptionStatus,
+    SqlAdminRepository,
+)
 from supply_shield.policy import PolicyHolder
 from supply_shield.proxy.enforcement import build_evaluator
 
@@ -241,11 +249,12 @@ async def test_a_stale_allow_is_not_revived_after_recovery_and_a_to_b_to_a(
     assert after.action is DecisionAction.BLOCK
 
 
-async def test_exception_create_does_not_report_success_when_cleanup_fails(
+async def test_exception_create_reports_the_saved_id_when_cleanup_fails(
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
     holder: PolicyHolder,
     redis_state: _State,
+    admin_logs: list[EventDict],
 ) -> None:
     settings, cache, fake = redis_state
     detector = _Dual()
@@ -253,17 +262,29 @@ async def test_exception_create_does_not_report_success_when_cleanup_fails(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
-    assert await cache.get(_key(admin_app, holder)) is not None
+    stale_key = _key(admin_app, holder)
+    assert await cache.get(stale_key) is not None
 
     fake.fail_invalidation = True
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(URL, json=_body())
+    response = await admin.post(URL, json=_body())
+
+    assert response.status_code == httpx.codes.CREATED
+    exception_id = response.json()["id"]
+    assert UUID(exception_id) in holder.dynamic_exceptions
+    assert await cache.get(stale_key) is not None
+    assert any(
+        entry["event"] == "admin.exception_cache_flush_failed"
+        and entry.get("exception_id") == exception_id
+        for entry in admin_logs
+    )
 
 
-async def test_exception_revoke_does_not_report_success_when_cleanup_fails(
+async def test_exception_revoke_reports_the_revocation_when_cleanup_fails(
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
+    holder: PolicyHolder,
     redis_state: _State,
+    admin_logs: list[EventDict],
 ) -> None:
     settings, _cache, fake = redis_state
     detector = _Dual()
@@ -277,11 +298,76 @@ async def test_exception_revoke_does_not_report_success_when_cleanup_fails(
     await evaluator.evaluate_package(LODASH, FRONTEND)
 
     fake.fail_invalidation = True
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(
-            f"{URL}/{created['id']}/revoke",
-            json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
-        )
+    response = await admin.post(
+        f"{URL}/{created['id']}/revoke",
+        json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
+    )
+
+    assert response.status_code == httpx.codes.OK
+    assert response.json()["status"] == "revoked"
+    assert holder.dynamic_exceptions == {}
+    assert any(entry["event"] == "admin.exception_cache_flush_failed" for entry in admin_logs)
+
+
+async def test_a_conflicting_revoke_stays_a_conflict_when_cleanup_fails(
+    admin_app: FastAPI,
+    admin: httpx.AsyncClient,
+    holder: PolicyHolder,
+    repository: SqlAdminRepository,
+    redis_state: _State,
+) -> None:
+    settings, _cache, fake = redis_state
+    detector = _Dual()
+
+    evaluator = _evaluator(admin_app, settings, detector)
+    allow = await evaluator.evaluate_package(LODASH, FRONTEND)
+    assert allow.action is DecisionAction.ALLOW
+    created = (await admin.post(URL, json=_body())).json()
+
+    await repository.revoke_exception(
+        UUID(created["id"]), ExceptionRevocation(revoked_by="otra-replica", reason="x")
+    )
+    fake.fail_invalidation = True
+
+    response = await admin.post(
+        f"{URL}/{created['id']}/revoke",
+        json={"revoked_by": "ciso", "reason": "Ya la revocó otra réplica."},
+    )
+
+    assert response.status_code == httpx.codes.CONFLICT
+    assert holder.dynamic_exceptions == {}
+
+
+async def test_a_failed_cleanup_does_not_leave_a_duplicated_active_exception(
+    admin_app: FastAPI,
+    admin: httpx.AsyncClient,
+    holder: PolicyHolder,
+    repository: SqlAdminRepository,
+    redis_state: _State,
+) -> None:
+    _settings, _cache, fake = redis_state
+    fake.fail_invalidation = True
+
+    created = await admin.post(URL, json=_body())
+    assert created.status_code == httpx.codes.CREATED
+    exception_id = created.json()["id"]
+
+    fetched = await admin.get(f"{URL}/{exception_id}")
+    assert fetched.status_code == httpx.codes.OK
+    assert fetched.json()["id"] == exception_id
+
+    revoked = await admin.post(
+        f"{URL}/{exception_id}/revoke",
+        json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
+    )
+    assert revoked.status_code == httpx.codes.OK
+    assert holder.dynamic_exceptions == {}
+
+    rows = await repository.list_exceptions(
+        ExceptionQuery(today=_NOW.date(), limit=MAX_PAGE_SIZE, offset=0)
+    )
+    assert len(rows) == 1
+    assert rows[0].status(_NOW.date()) is ExceptionStatus.REVOKED
 
 
 async def test_a_pending_evaluation_across_create_and_revoke_is_served(
