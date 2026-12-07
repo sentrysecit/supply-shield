@@ -288,7 +288,10 @@ class OsvClient:
         return await asyncio.shield(task)
 
     async def _load(self, package: PackageRef, *, omit_version: bool) -> OsvLookup:
-        identifiers = await self._query_ids(package, omit_version=omit_version)
+        if omit_version:
+            identifiers = await self._query_ids(package, omit_version=True)
+        else:
+            identifiers = (await self._query_many([package]))[0]
         return await self._fetch_advisories(package, identifiers)
 
     async def _query_ids(self, package: PackageRef, *, omit_version: bool) -> list[str]:
@@ -317,9 +320,28 @@ class OsvClient:
             pages = await self._query_chunk(chunk)
             for offset, page_ids in enumerate(pages):
                 identifiers[start + offset] = page_ids
+        local = [
+            (index, package)
+            for index, package in enumerate(packages)
+            if package.ecosystem is Ecosystem.PYPI
+            and _query_version(package.version) != package.version
+        ]
+        for start in range(0, len(local), _QUERY_BATCH_LIMIT):
+            local_chunk = local[start : start + _QUERY_BATCH_LIMIT]
+            pages = await self._query_chunk(
+                [package for _, package in local_chunk],
+                preserve_local=True,
+            )
+            for offset, page_ids in enumerate(pages):
+                index = local_chunk[offset][0]
+                identifiers[index] = list(dict.fromkeys([*identifiers[index], *page_ids]))
         return identifiers
 
-    async def _query_chunk(self, packages: Sequence[PackageRef]) -> list[list[str]]:
+    async def _query_chunk(
+        self,
+        packages: Sequence[PackageRef],
+        preserve_local: bool = False,
+    ) -> list[list[str]]:
         identifiers: list[list[str]] = [[] for _ in packages]
         pending = list(range(len(packages)))
         tokens: list[str | None] = [None] * len(packages)
@@ -329,7 +351,7 @@ class OsvClient:
                 return identifiers
             payload = await self._post_json(
                 "/v1/querybatch",
-                _batch_body(packages, pending, tokens),
+                _batch_body(packages, pending, tokens, preserve_local=preserve_local),
             )
             results = payload.get("results")
             if not isinstance(results, list) or len(results) != len(pending):
@@ -473,6 +495,7 @@ def _one_query(
     page_token: str | None,
     *,
     omit_version: bool,
+    preserve_local: bool = False,
 ) -> dict[str, object]:
     query: dict[str, object] = {
         "package": {
@@ -483,7 +506,7 @@ def _one_query(
     if not omit_version:
         query["version"] = (
             _query_version(package.version)
-            if package.ecosystem is Ecosystem.PYPI
+            if package.ecosystem is Ecosystem.PYPI and not preserve_local
             else package.version
         )
     if page_token is not None:
@@ -504,8 +527,18 @@ def _batch_body(
     packages: Sequence[PackageRef],
     pending: Sequence[int],
     tokens: Sequence[str | None],
+    *,
+    preserve_local: bool = False,
 ) -> dict[str, object]:
-    queries = [_one_query(packages[index], tokens[index], omit_version=False) for index in pending]
+    queries = [
+        _one_query(
+            packages[index],
+            tokens[index],
+            omit_version=False,
+            preserve_local=preserve_local,
+        )
+        for index in pending
+    ]
     return {"queries": queries}
 
 
