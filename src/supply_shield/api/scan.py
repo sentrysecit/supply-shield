@@ -163,7 +163,26 @@ async def scan_lockfile(
                 detail=str(error),
             ) from error
         holder = getattr(request.app.state, "policy_holder", None)
-        revision = holder.fingerprint if isinstance(holder, PolicyHolder) else 0
+        if isinstance(holder, PolicyHolder):
+            revision: int | str = holder.fingerprint
+            revision_at_start = holder.revision
+            identity = getattr(request.app.state, "analyzer_identity", None)
+            if isinstance(identity, str) and identity:
+                revision = f"{revision}:a{identity}"
+
+            def current_revision() -> int:
+                return holder.revision
+
+            def current_policy() -> Policy:
+                return holder.current
+
+            get_current_revision = current_revision
+            get_current_policy = current_policy
+        else:
+            revision = 0
+            revision_at_start = 0
+            get_current_revision = None
+            get_current_policy = None
         cache = getattr(request.app.state, "decision_cache", None)
         gate = getattr(request.app.state, "evaluation_gate", None)
         report = await scan_lockfile_entries(
@@ -174,6 +193,9 @@ async def scan_lockfile(
             evaluation=EvaluationRequest(
                 cache=_decision_cache(cache),
                 revision=revision,
+                revision_at_start=revision_at_start,
+                get_current_revision=get_current_revision,
+                get_current_policy=get_current_policy,
                 timeout_seconds=_timeout(request),
                 gate=gate if isinstance(gate, EvaluationGate) else None,
             ),
