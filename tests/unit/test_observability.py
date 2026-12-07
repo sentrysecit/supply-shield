@@ -360,6 +360,7 @@ async def test_two_concurrent_calls_count_two_decisions_and_one_finding() -> Non
 async def test_a_cache_hit_counts_the_decision_and_not_the_findings_again() -> None:
     class _Once:
         rule = "known_malware"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             del context
