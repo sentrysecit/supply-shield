@@ -336,6 +336,38 @@ async def test_concurrent_calls_share_one_run() -> None:
     assert started == 1
 
 
+async def test_shared_gate_reuses_the_same_analyzer_instances_across_evaluators() -> None:
+    started = 0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Wait:
+        rule = "vulnerability"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal started
+            del package, context
+            started += 1
+            entered.set()
+            await release.wait()
+            return []
+
+    shared = _Wait()
+    gate = EvaluationGate()
+    first = _evaluator((shared,), cache=_cache(), gate=gate)
+    second = _evaluator((shared,), cache=_cache(), gate=gate)
+    first_task = asyncio.create_task(first.evaluate_package(_PACKAGE, _CONTEXT))
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    second_task = asyncio.create_task(second.evaluate_package(_PACKAGE, _CONTEXT))
+    await asyncio.sleep(0)
+    try:
+        assert started == 1
+        assert len(gate.inflight) == 1
+    finally:
+        release.set()
+        await asyncio.gather(first_task, second_task)
+
+
 async def test_shared_gate_does_not_mix_different_analyzer_sets() -> None:
     first_started = asyncio.Event()
     second_started = asyncio.Event()

@@ -72,6 +72,7 @@ class PackageEvaluator:
     ) -> None:
         options = evaluation if evaluation is not None else EvaluationRequest()
         self._analyzers = tuple(analyzers)
+        self._analyzer_scope = ":".join(str(id(analyzer)) for analyzer in self._analyzers)
         self._cache_decisions = all(
             getattr(analyzer, "decision_cacheable", False) is True for analyzer in self._analyzers
         )
@@ -92,7 +93,7 @@ class PackageEvaluator:
         if cached is not None:
             _audit(package, context, cached, cached=True)
             return cached
-        gate_key = f"{key}:analyzers:{id(self._analyzers)}"
+        gate_key = f"{key}:analyzers:{self._analyzer_scope}"
         task = await self._start(package, context, key, gate_key)
         try:
             decision = await asyncio.shield(task)
