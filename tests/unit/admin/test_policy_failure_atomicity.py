@@ -10,6 +10,7 @@ import httpx
 import pytest
 import redis.asyncio as redis
 from fastapi import FastAPI
+from structlog.typing import EventDict
 
 from supply_shield.api.admin import sync
 from supply_shield.cache.keys import decision_cache_key
@@ -170,12 +171,13 @@ async def _settle(detector: _Dual, calls: int) -> None:
         await asyncio.sleep(0.005)
 
 
-async def test_reload_does_not_report_success_when_invalidation_fails(
+async def test_reload_publishes_the_new_policy_even_if_invalidation_fails(  # noqa: PLR0913, PLR0917 - fixtures inyectadas por pytest
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
     holder: PolicyHolder,
     policy_file: Path,
     redis_state: _State,
+    admin_logs: list[EventDict],
 ) -> None:
     settings, cache, fake = redis_state
     detector = _Dual()
@@ -183,7 +185,8 @@ async def test_reload_does_not_report_success_when_invalidation_fails(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
-    assert await cache.get(_key(admin_app, holder)) is not None
+    stale_key = _key(admin_app, holder)
+    assert await cache.get(stale_key) is not None
     fingerprint = holder.fingerprint
     revision = holder.revision
 
@@ -191,11 +194,13 @@ async def test_reload_does_not_report_success_when_invalidation_fails(
     original = _read(policy_file)
     _write(policy_file, "rules:\n  vulnerability:\n    severity_threshold: high\n")
 
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(POLICY_URL)
+    response = await admin.post(POLICY_URL)
 
-    assert holder.fingerprint == fingerprint
-    assert holder.revision == revision
+    assert response.status_code == httpx.codes.OK
+    assert holder.fingerprint != fingerprint
+    assert holder.revision > revision
+    assert await cache.get(stale_key) is not None
+    assert any(entry["event"] == "admin.policy_reload_cache_clear_failed" for entry in admin_logs)
     _write(policy_file, original)
 
 
@@ -214,18 +219,21 @@ async def test_a_stale_allow_is_not_revived_after_recovery_and_a_to_b_to_a(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
+    stale_key = _key(admin_app, holder)
 
     fake.fail_invalidation = True
     _write(policy_file, "rules:\n  vulnerability:\n    severity_threshold: high\n")
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(POLICY_URL)
+    published = await admin.post(POLICY_URL)
+    assert published.status_code == httpx.codes.OK
+    assert holder.fingerprint != fingerprint
+    assert await cache.get(stale_key) is not None
 
     fake.fail_invalidation = False
     _write(policy_file, original)
     recovered = await admin.post(POLICY_URL, json={})
     assert recovered.status_code == httpx.codes.OK
     assert holder.fingerprint == fingerprint
-    assert await cache.get(_key(admin_app, holder)) is None
+    assert await cache.get(stale_key) is None
 
     evaluator = _evaluator(admin_app, settings, detector)
     detector.finds = True
