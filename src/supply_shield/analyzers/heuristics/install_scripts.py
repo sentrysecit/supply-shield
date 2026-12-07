@@ -4,26 +4,10 @@ from packaging.version import InvalidVersion, Version
 
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, Finding, PackageRef, RequestContext, Severity
-from supply_shield.core.package_release import PackageRelease
 from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.policy.rules import Rule
 
 _RISKY_SCRIPTS = {"preinstall", "install", "postinstall"}
-
-
-def _find_release(
-    metadata: UpstreamMetadata, version: str, target: Version | None
-) -> PackageRelease | None:
-    for release in metadata.versions:
-        if release.version == version:
-            return release
-        if target is not None:
-            try:
-                if Version(release.version) == target:
-                    return release
-            except InvalidVersion:
-                continue
-    return None
 
 
 def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> tuple[dict[str, str], bool]:
@@ -34,15 +18,24 @@ def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> tuple[dict[
     """
     if version is None:
         return metadata.scripts, False
+    # Pass 1: exact match
+    for release in metadata.versions:
+        if release.version == version:
+            scripts = release.scripts if release.scripts is not None else metadata.scripts
+            return scripts, release.sdist_only
+    # Pass 2: PEP 440 equivalence
     try:
         target = Version(version)
     except InvalidVersion:
-        target = None
-    release = _find_release(metadata, version, target)
-    if release is None:
         return metadata.scripts, False
-    scripts = release.scripts if release.scripts is not None else metadata.scripts
-    return scripts, release.sdist_only
+    for release in metadata.versions:
+        try:
+            if Version(release.version) == target:
+                scripts = release.scripts if release.scripts is not None else metadata.scripts
+                return scripts, release.sdist_only
+        except InvalidVersion:
+            continue
+    return metadata.scripts, False
 
 
 class InstallScriptsAnalyzer:
