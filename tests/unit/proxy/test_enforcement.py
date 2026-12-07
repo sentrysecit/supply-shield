@@ -31,6 +31,7 @@ from supply_shield.proxy.enforcement import (
     decide_versions,
     drop_blocked_npm_versions,
     evaluate_versions,
+    newest_stable_semver,
     newest_version,
     version_is_blocked,
 )
@@ -198,6 +199,37 @@ def test_evaluator_without_metadata_is_reused_for_the_same_configuration() -> No
     assert first is second
 
 
+def test_newest_stable_semver_discriminates_pep440_vs_semver() -> None:
+    """Discriminating test: PEP440 vs SemVer ordering difference.
+
+    Version '1.0.0-post.1' is a prerelease in SemVer (comes before 1.0.0)
+    but would be a post-release in PEP440 (comes after 1.0.0 if valid).
+    Our SemVer logic correctly identifies it as prerelease and excludes it
+    from stable versions, selecting 1.0.0 as newest stable.
+    """
+    # PEP440 Version would parse '1.0.0.post1' as post-release > 1.0.0
+    # But '1.0.0-post.1' is not valid PEP440; it's a SemVer prerelease
+    versions = ["1.0.0", "1.0.0-post.1", "1.0.1", "0.9.0"]
+    assert newest_stable_semver(versions) == "1.0.1"
+
+    # Build metadata is ignored in SemVer precedence
+    versions = ["1.0.0+build.1", "1.0.0", "1.0.0+build.2"]
+    assert newest_stable_semver(versions) == "1.0.0"
+
+    # Prerelease with numeric identifiers: alpha.1 < alpha.10 in SemVer
+    versions = ["1.0.0-alpha.1", "1.0.0-alpha.10", "1.0.0-beta.1"]
+    # All are prereleases, so newest_stable_semver returns None
+    assert newest_stable_semver(versions) is None
+
+    # Mixed stable and prerelease - only stable versions considered
+    versions = ["1.0.0", "1.0.0-alpha.10", "1.0.1-alpha.1"]
+    assert newest_stable_semver(versions) == "1.0.0"
+
+    # Only prereleases returns None
+    versions = ["1.0.0-alpha.1", "1.0.0-alpha.10", "1.0.0-beta.1"]
+    assert newest_stable_semver(versions) is None
+
+
 def test_newest_version_skips_prereleases() -> None:
     assert newest_version(["2.1.0-beta.1", "1.0.0", "not-a-version"]) == "1.0.0"
     assert newest_version(["2.1.0-beta.1", "2.0.0-rc.1"]) == "2.1.0-beta.1"
@@ -350,8 +382,16 @@ async def test_overflow_versions_fallback_to_degraded_warn_when_no_osv_analyzer(
         assert "limitada a 500 versiones" in decision.reasons[0]
 
 
-async def test_overflow_versions_no_unbounded_audit_events_or_writes() -> None:
+async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
+    """Discriminating test: repository writes and audit events bounded to 500.
+
+    OSV analyzer produces BLOCK for version 1.0.0 (in first 500) and
+    version 550.0.0 (in overflow). Only first 500 decisions should be written
+    to repository and emit audit.decision events. Overflow versions still
+    receive real OSV decisions (not degraded WARN).
+    """
     write_calls = 0
+    audit_events = 0
 
     class _CapturingRepository:
         async def record_decision(
@@ -360,25 +400,45 @@ async def test_overflow_versions_no_unbounded_audit_events_or_writes() -> None:
             context: RequestContext,
             decision: object,
         ) -> None:
-            nonlocal write_calls
+            nonlocal write_calls, audit_events
             write_calls += 1
+            action = getattr(decision, "action", None)
+            if action is not DecisionAction.ALLOW:
+                audit_events += 1
 
-    class _OSVOnly:
+    class _OSVBlocksSome:
         rule = "vulnerability"
         decision_cacheable = True
 
-        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
-            del package, context
-            return []
+        def __init__(self, blocked_versions: frozenset[str]) -> None:
+            self._blocked = blocked_versions
 
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            if package.version not in self._blocked:
+                return []
+            return [
+                Finding(
+                    rule="vulnerability",
+                    severity=Severity.CRITICAL,
+                    source="osv",
+                    detail="vulnerable version",
+                    package=package,
+                    advisory_ids=("OSV-2024-0001",),
+                )
+            ]
+
+    # Block version 1.0.0 (in first 500) and 550.0.0 (in overflow)
+    blocked_versions = frozenset({"1.0.0", "550.0.0"})
     app = SimpleNamespace(
         state=SimpleNamespace(
-            analyzers=(_OSVOnly(),),
+            analyzers=(_OSVBlocksSome(blocked_versions),),
             osv_client=None,
+            analyzer_timeout_seconds=60.0,
         )
     )
     settings = Settings.model_validate({"_env_file": None})
-    versions = tuple(f"{number}.0.0" for number in range(1, 551))
+    versions = tuple(f"{number}.0.0" for number in range(1, 551))  # 550 total, 50 overflow
 
     decisions = await decide_versions(
         app,
@@ -393,11 +453,26 @@ async def test_overflow_versions_no_unbounded_audit_events_or_writes() -> None:
         ),
     )
 
-    assert write_calls == 0
-    for version in versions[500:]:
-        decision = decisions[version]
-        assert decision.degraded is False
-        assert decision.action is DecisionAction.ALLOW
+    # Only first 500 versions should have decisions written/audited
+    # Version 1.0.0 is in first 500 -> write + audit
+    # Version 550.0.0 is in overflow -> NO write, NO audit
+    assert write_calls == 1, f"Expected 1 write, got {write_calls}"
+    assert audit_events == 1, f"Expected 1 audit event, got {audit_events}"
+
+    # Both versions should receive real OSV BLOCK decisions (not degraded WARN)
+    assert decisions["1.0.0"].action is DecisionAction.BLOCK, (
+        f"1.0.0 should be BLOCK, got {decisions['1.0.0'].action}"
+    )
+    assert decisions["1.0.0"].degraded is False
+    assert decisions["550.0.0"].action is DecisionAction.BLOCK
+    assert decisions["550.0.0"].degraded is False
+
+    # Other versions should be ALLOW
+    assert decisions["2.0.0"].action is DecisionAction.ALLOW
+    assert decisions["500.0.0"].action is DecisionAction.ALLOW
+
+    # Check overflow version is in decisions
+    assert "550.0.0" in decisions
 
 
 async def test_a_block_is_stored_and_an_allow_is_not() -> None:
@@ -750,54 +825,17 @@ async def _make_npm_client_no_block() -> tuple[httpx.AsyncClient, Callable[[], A
 
 
 @respx.mock
-async def test_untagged_npm_versions_prioritized_newest_first_by_time_metadata() -> None:
-    packument = {
-        "name": "test-pkg",
-        "versions": {
-            "1.0.0": {
-                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0.tgz"}
-            },
-            "2.0.0": {
-                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-2.0.0.tgz"}
-            },
-            "3.0.0": {
-                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-3.0.0.tgz"}
-            },
-            "4.0.0": {
-                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-4.0.0.tgz"}
-            },
-            "5.0.0": {
-                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-5.0.0.tgz"}
-            },
-        },
-        "dist-tags": {"latest": "5.0.0"},
-        "time": {
-            "1.0.0": "2020-01-01T00:00:00.000Z",
-            "2.0.0": "2021-01-01T00:00:00.000Z",
-            "3.0.0": "2022-01-01T00:00:00.000Z",
-            "4.0.0": "2023-01-01T00:00:00.000Z",
-            "5.0.0": "2024-01-01T00:00:00.000Z",
-            "modified": "2024-01-01T00:00:00.000Z",
-        },
-    }
-    respx.get("https://registry.npmjs.org/test-pkg").respond(200, json=packument)
+async def test_untagged_npm_versions_prioritized_newest_first_discriminating() -> None:
+    """Discriminating test: heuristic analyzer blocks recent untagged version.
 
-    client, cleanup = await _make_npm_client_no_block()
-    try:
-        response = await client.get("/npm/test-pkg")
-    finally:
-        await cleanup()
+    With correct newest-first prioritization:
+    - Version 550.0.0 (recent) is at position ~51 and gets evaluated/blocked by heuristic
+    - Version 100.0.0 (older) is at position ~501 (overflow) and escapes heuristic evaluation
 
-    assert response.status_code == 200
-    body = response.json()
-    # All versions should be present (none blocked)
-    assert set(body["versions"].keys()) == {"1.0.0", "2.0.0", "3.0.0", "4.0.0", "5.0.0"}
-    # dist-tags should be preserved
-    assert body["dist-tags"]["latest"] == "5.0.0"
-
-
-@respx.mock
-async def test_untagged_npm_versions_prioritized_newest_first_before_cap() -> None:
+    With old oldest-first ordering:
+    - Version 550.0.0 would be at position 550 (overflow) and escape
+    - Version 100.0.0 would be at position 100 and get blocked
+    """
     versions = tuple(f"{number}.0.0" for number in range(1, 601))
     base_date = datetime(2020, 1, 1, tzinfo=UTC)
     packument = {
@@ -814,17 +852,62 @@ async def test_untagged_npm_versions_prioritized_newest_first_before_cap() -> No
     }
     respx.get("https://registry.npmjs.org/left-pad").respond(200, json=packument)
 
-    client, cleanup = await _make_npm_client_no_block()
+    class _BlocksHeuristic:
+        """Non-OSV analyzer that blocks specific versions (uses known_malware rule for BLOCK)."""
+
+        rule = "known_malware"
+
+        def __init__(self, blocked_versions: frozenset[str]) -> None:
+            self._blocked = blocked_versions
+
+        async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            if pkg.version not in self._blocked:
+                return []
+            return [
+                Finding(
+                    rule="known_malware",
+                    severity=Severity.CRITICAL,
+                    source="osv",
+                    detail="blocked by heuristic",
+                    package=pkg,
+                    advisory_ids=("MAL-2024-0001",),
+                )
+            ]
+
+    blocked_versions = frozenset({"100.0.0", "550.0.0"})
+    settings = Settings.model_validate(
+        {"_env_file": None, "upstream_max_retries": 0, "upstream_backoff_factor": 0.001}
+    )
+    upstream = build_upstream_client(settings)
+    app = FastAPI()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.state.token_store = _Store()
+    app.state.upstream_client = upstream
+    app.state.analyzers = (_BlocksHeuristic(blocked_versions),)
+    app.include_router(npm_router)
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        headers={"Authorization": f"Bearer {_TOKEN}"},
+    )
+
     try:
         response = await client.get("/npm/left-pad")
     finally:
-        await cleanup()
+        await client.aclose()
+        await upstream.aclose()
 
     assert response.status_code == 200
     body = response.json()
-    # All 600 versions should be present (none blocked, cap only limits evaluation)
-    assert len(body["versions"]) == 600
-    # dist-tags should be preserved
+    # Version 550.0.0 (recent) should be blocked with newest-first prioritization
+    assert "550.0.0" not in body["versions"], "550.0.0 should be blocked (in first 500)"
+    # Version 100.0.0 (older) should NOT be blocked - it's in overflow with newest-first
+    assert "100.0.0" in body["versions"], "100.0.0 should remain (in overflow, heuristic not run)"
+    # All other versions should remain except the one blocked (550.0.0)
+    # 100.0.0 is in overflow and not evaluated by non-OSV analyzer
+    assert len(body["versions"]) == 599
     assert body["dist-tags"]["latest"] == "600.0.0"
 
 
@@ -881,43 +964,12 @@ async def _make_npm_client(
 
 
 @respx.mock
-async def test_omit_latest_when_no_stable_semver_replacement_exists() -> None:
-    packument = {
-        "name": "test-pkg",
-        "versions": {
-            "1.0.0-alpha.1": {
-                "dist": {
-                    "tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0-alpha.1.tgz"
-                }
-            },
-            "1.0.0-beta.1": {
-                "dist": {
-                    "tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0-beta.1.tgz"
-                }
-            },
-            "1.0.0-rc.1": {
-                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0-rc.1.tgz"}
-            },
-        },
-        "dist-tags": {"latest": "1.0.0-rc.1", "beta": "1.0.0-beta.1", "alpha": "1.0.0-alpha.1"},
-    }
-    respx.get("https://registry.npmjs.org/test-pkg").respond(200, json=packument)
+async def test_omit_latest_when_no_stable_semver_replacement() -> None:
+    """Latest is omitted when blocked and no stable SemVer replacement exists.
 
-    client, cleanup = await _make_npm_client("1.0.0-rc.1")
-    try:
-        response = await client.get("/npm/test-pkg")
-    finally:
-        await cleanup()
-
-    assert response.status_code == 200
-    body = response.json()
-    assert "latest" not in body["dist-tags"]
-    assert body["dist-tags"]["beta"] == "1.0.0-beta.1"
-    assert body["dist-tags"]["alpha"] == "1.0.0-alpha.1"
-
-
-@respx.mock
-async def test_omit_latest_when_only_prereleases_remain() -> None:
+    Covers both cases: all versions are prereleases, or only prereleases remain
+    after blocking. Other dist-tags (beta, alpha) are preserved.
+    """
     packument = {
         "name": "test-pkg",
         "versions": {

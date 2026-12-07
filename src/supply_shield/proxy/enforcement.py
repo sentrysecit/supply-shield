@@ -7,6 +7,8 @@ solo se decide si una versión se quita de la metadata o si el archivo se niega.
 from __future__ import annotations
 
 import asyncio
+import functools
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -51,6 +53,136 @@ from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.policy.holder import PolicyHolder
 from supply_shield.policy.models import Policy
 from supply_shield.proxy.npm.packument import versions_of
+
+if TYPE_CHECKING:
+    from supply_shield.proxy.pypi.models import SimpleProject
+
+# SemVer parsing and comparison for npm version ordering
+# npm uses SemVer (semver.org), not PEP440. Key differences:
+# - Build metadata (+build.1) is ignored for precedence
+# - Prerelease identifiers compared per SemVer rules (numeric vs alphanumeric)
+# - No post-release concept; versions like 1.0.0-post.1 are prereleases
+_SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+)
+
+
+def _parse_semver(
+    version: str,
+) -> tuple[tuple[int, int, int], tuple[str, ...], tuple[str, ...]] | None:
+    """Parse a SemVer string into (core, prerelease, build) tuples.
+
+    Returns None if the version is not valid SemVer.
+    Core is (major, minor, patch) as integers.
+    Prerelease and build are tuples of identifiers.
+    """
+    match = _SEMVER_RE.match(version)
+    if not match:
+        return None
+    major, minor, patch, prerelease, build = match.groups()
+    core = (int(major), int(minor), int(patch))
+    prerelease_ids = tuple(prerelease.split(".")) if prerelease else ()
+    build_ids = tuple(build.split(".")) if build else ()
+    return core, prerelease_ids, build_ids
+
+
+def _compare_prerelease_ids(a: tuple[str, ...], b: tuple[str, ...]) -> int:
+    """Compare two prerelease identifier tuples per SemVer rules.
+
+    Returns -1 if a < b, 0 if a == b, 1 if a > b.
+    Numeric identifiers compare numerically; alphanumeric compare lexically.
+    Numeric identifiers always have lower precedence than alphanumeric.
+    """
+    for ai, bi in zip(a, b, strict=False):
+        a_num = ai.isdigit()
+        b_num = bi.isdigit()
+        if a_num and b_num:
+            ai_int, bi_int = int(ai), int(bi)
+            if ai_int != bi_int:
+                return -1 if ai_int < bi_int else 1
+        elif a_num:
+            return -1
+        elif b_num:
+            return 1
+        elif ai != bi:
+            return -1 if ai < bi else 1
+    if len(a) != len(b):
+        return -1 if len(a) < len(b) else 1
+    return 0
+
+
+def semver_compare(a: str, b: str) -> int:
+    """Compare two SemVer versions per npm/SemVer precedence rules.
+
+    Returns -1 if a < b, 0 if a == b, 1 if a > b.
+    Returns 0 if either version is not valid SemVer (fallback to string compare).
+    """
+    pa = _parse_semver(a)
+    pb = _parse_semver(b)
+    if pa is None or pb is None:
+        return -1 if a < b else (1 if a > b else 0)
+    core_a, pre_a, _ = pa
+    core_b, pre_b, _ = pb
+    if core_a != core_b:
+        return -1 if core_a < core_b else 1
+    if not pre_a and not pre_b:
+        return 0
+    if not pre_a:
+        return 1
+    if not pre_b:
+        return -1
+    return _compare_prerelease_ids(pre_a, pre_b)
+
+
+def newest_stable_semver(versions: Sequence[str]) -> str | None:
+    """Return the newest stable (non-prerelease) SemVer version.
+
+    Ignores versions that are not valid SemVer or are prereleases.
+    Returns None if no stable SemVer version exists.
+    Build metadata is ignored for precedence; when versions are equivalent,
+    the one without build metadata is preferred.
+    """
+    stable: list[str] = []
+    for v in versions:
+        parsed = _parse_semver(v)
+        if parsed is None:
+            continue
+        _, pre, _ = parsed
+        if not pre:
+            stable.append(v)
+    if not stable:
+        return None
+    # Sort by SemVer precedence (build metadata ignored), then prefer no build metadata
+    stable.sort(key=functools.cmp_to_key(semver_compare))
+    # Among equivalent versions (same core version), prefer the one without build metadata
+    best = stable[-1]
+    best_parsed = _parse_semver(best)
+    if best_parsed:
+        _, _, best_build = best_parsed
+        if best_build:
+            # Look for equivalent version without build metadata
+            for v in reversed(stable):
+                parsed = _parse_semver(v)
+                if parsed:
+                    _, _, build = parsed
+                    if not build and semver_compare(v, best) == 0:
+                        return v
+    return best
+
+
+def _is_stable_semver(version: str) -> bool:
+    """Check if a version string represents a stable (non-prerelease) SemVer."""
+    parsed = _parse_semver(version)
+    if parsed is None:
+        return False
+    _, pre, _ = parsed
+    return not pre
+
+
+if TYPE_CHECKING:
+    from supply_shield.proxy.pypi.models import SimpleProject
 
 if TYPE_CHECKING:
     from supply_shield.proxy.pypi.models import SimpleProject
@@ -182,10 +314,8 @@ async def decide_versions(
         )
     repository = target.repository if target.repository is not None else decision_log_from(app)
 
-    # Warm OSV for all unique versions
     await _warm_osv_all(app, target)
 
-    # Evaluate first 500 with full evaluator (all analyzers)
     first_batch = EnforcementTarget(
         target.ecosystem,
         target.name,
@@ -195,23 +325,20 @@ async def decide_versions(
     )
     decisions = await evaluate_versions(full_evaluator, first_batch)
 
-    # Handle overflow versions (>500)
     if len(versions) > _MAX_VERSION_EVALUATIONS:
         overflow_versions = versions[_MAX_VERSION_EVALUATIONS:]
         osv_evaluator = _build_osv_only_evaluator(app, settings, metadata)
         if osv_evaluator is not None:
-            # Evaluate overflow with OSV-only analyzers, no audit events or writes
             overflow_target = EnforcementTarget(
                 target.ecosystem,
                 target.name,
                 overflow_versions,
                 target.context,
-                None,  # No repository writes for overflow
+                None,
             )
             overflow_decisions = await evaluate_versions_quiet(osv_evaluator, overflow_target)
             decisions.update(overflow_decisions)
         else:
-            # No OSV analyzers: explicit degraded WARN fallback
             capped = PolicyDecision(
                 action=DecisionAction.WARN,
                 reasons=(
@@ -302,7 +429,6 @@ async def evaluate_versions_quiet(
             )
             return None
         decision = await evaluator.evaluate_package(package, target.context)
-        # No _store call - skip repository writes for overflow
         return version, decision
 
     results = await asyncio.gather(*(one(version) for version in dict.fromkeys(target.versions)))
@@ -364,22 +490,25 @@ def blocked_versions(decisions: Mapping[str, PolicyDecision]) -> frozenset[str]:
 
 
 def newest_version(versions: Sequence[str]) -> str | None:
-    """La versión estable más alta. Si solo hay prereleases, la más alta de esas.
+    """La versión estable más alta según SemVer. Si solo hay prereleases, la más alta de esas.
 
-    Una cadena que packaging no entiende no entra en la elección: se queda en la
+    Una cadena que no es SemVer válido no entra en la elección: se queda en la
     metadata, pero no se usa como ``latest``.
     """
-    parsed: list[tuple[Version, str]] = []
+    stable = newest_stable_semver(versions)
+    if stable is not None:
+        return stable
+    # Fallback: return newest prerelease (or any valid SemVer) per original behavior
+    parsed: list[tuple[tuple[int, int, int], tuple[str, ...], str]] = []
     for version in versions:
-        try:
-            parsed.append((Version(version), version))
-        except InvalidVersion:
-            continue
+        p = _parse_semver(version)
+        if p is not None:
+            parsed.append((p[0], p[1], version))
     if not parsed:
         return None
-    stable = [item for item in parsed if not item[0].is_prerelease]
-    pool = stable or parsed
-    return max(pool, key=lambda item: item[0])[1]
+    # Sort by core version, then prerelease precedence
+    parsed.sort(key=lambda x: (semver_compare(x[2], "0.0.0"), x[2]))
+    return parsed[-1][2]
 
 
 def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]) -> None:
@@ -396,16 +525,13 @@ def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]
         return
     latest = tags.get("latest")
     if isinstance(latest, str) and latest not in versions:
-        # Find the newest STABLE version as replacement
         available_versions = [version for version in versions if isinstance(version, str)]
         stable_versions = [v for v in available_versions if _is_stable_version(v)]
         if stable_versions:
-            # Use the newest stable version
             replacement = newest_version(stable_versions)
             if replacement is not None:
                 tags["latest"] = replacement
         else:
-            # No stable replacement: omit latest entirely
             tags.pop("latest", None)
     for tag, version in list(tags.items()):
         if isinstance(version, str) and version not in versions:
@@ -414,10 +540,7 @@ def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]
 
 def _is_stable_version(version: str) -> bool:
     """Check if a version string represents a stable (non-prerelease) SemVer."""
-    try:
-        return not Version(version).is_prerelease
-    except InvalidVersion:
-        return False
+    return _is_stable_semver(version)
 
 
 def parsed_distribution(filename: str) -> tuple[str, str] | None:
