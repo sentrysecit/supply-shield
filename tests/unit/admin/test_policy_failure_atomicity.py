@@ -92,6 +92,7 @@ class _Dual:
     """Detector controlable: su hallazgo aparece solo cuando la prueba lo exige."""
 
     rule = "cooldown"
+    decision_cacheable = True
 
     def __init__(self) -> None:
         self.finds = False

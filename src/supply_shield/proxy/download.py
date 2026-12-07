@@ -357,7 +357,6 @@ async def download_writer(
     key = artifact_cache_key(algorithm, digest)
     if store is None or key is None:
         return None
-    # Evita crear el escritor (y su temporal) cuando la caché ya está llena.
     if store._occupied() >= store._max_bytes:
         return None
     return await asyncio.to_thread(store.open_writer, key, identity)

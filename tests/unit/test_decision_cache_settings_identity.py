@@ -31,6 +31,7 @@ class _Dual:
     """Detector cuyo hallazgo depende de la configuración de la réplica que lo invoca."""
 
     rule = "cooldown"
+    decision_cacheable = True
 
     def __init__(self) -> None:
         self.finds = False

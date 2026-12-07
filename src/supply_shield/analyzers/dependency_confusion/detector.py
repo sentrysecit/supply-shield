@@ -21,6 +21,7 @@ class DependencyConfusionAnalyzer:
     """
 
     rule = Rule.DEPENDENCY_CONFUSION.value
+    decision_cacheable = True
 
     def __init__(self, projects_file: Path | None = None) -> None:
         self._projects_file = projects_file or get_settings().projects_file

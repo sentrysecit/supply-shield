@@ -112,8 +112,6 @@ def build_evaluator(
     identity = getattr(state, "analyzer_identity", None)
     if isinstance(identity, str) and identity:
         revision = f"{revision}:a{identity}"
-    # Include typosquatting thresholds in the revision so decisions are not
-    # shared across different detector configurations.
     revision = (
         f"{revision}"
         f":t{settings.typosquatting_report_threshold}"
@@ -122,6 +120,27 @@ def build_evaluator(
         f":c{settings.typosquatting_critical_threshold}"
     )
     raw = getattr(state, "analyzers", ())
+    timeout = getattr(state, "analyzer_timeout_seconds", DEFAULT_ANALYZER_TIMEOUT_SECONDS)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+        timeout = DEFAULT_ANALYZER_TIMEOUT_SECONDS
+    gate = getattr(state, "evaluation_gate", None)
+    decision_cache = _decision_cache(state)
+    cache_key = (
+        revision,
+        revision_at_start,
+        float(timeout),
+        settings.projects_file,
+        tuple(id(analyzer) for analyzer in raw) if isinstance(raw, tuple | list) else (),
+        id(gate),
+        id(decision_cache),
+    )
+    state_vars = vars(state) if state is not None else None
+    if metadata is None and state_vars is not None:
+        cached_evaluator = state_vars.get("_evaluator_without_metadata")
+        if state_vars.get("_evaluator_without_metadata_key") == cache_key and isinstance(
+            cached_evaluator, PackageEvaluator
+        ):
+            return cached_evaluator
     analyzers: list[Analyzer] = list(raw) if isinstance(raw, tuple | list) else []
     confusion = getattr(state, "dependency_confusion", None)
     if not isinstance(confusion, DependencyConfusionAnalyzer):
@@ -135,15 +154,11 @@ def build_evaluator(
                 NewPackageAnalyzer(settings, metadata),
             )
         )
-    timeout = getattr(state, "analyzer_timeout_seconds", DEFAULT_ANALYZER_TIMEOUT_SECONDS)
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
-        timeout = DEFAULT_ANALYZER_TIMEOUT_SECONDS
-    gate = getattr(state, "evaluation_gate", None)
-    return PackageEvaluator(
+    evaluator = PackageEvaluator(
         analyzers,
         policy,
         EvaluationRequest(
-            cache=_decision_cache(state),
+            cache=decision_cache,
             revision=revision,
             timeout_seconds=float(timeout),
             gate=gate if isinstance(gate, EvaluationGate) else None,
@@ -151,6 +166,10 @@ def build_evaluator(
             get_current_revision=get_current_revision,
         ),
     )
+    if metadata is None and state_vars is not None:
+        state_vars["_evaluator_without_metadata_key"] = cache_key
+        state_vars["_evaluator_without_metadata"] = evaluator
+    return evaluator
 
 
 def decision_log_from(app: object) -> DecisionLog | None:
