@@ -505,6 +505,44 @@ async def test_an_invalid_cached_payload_is_treated_as_a_miss() -> None:
     assert decision.action is DecisionAction.ALLOW
 
 
+async def test_an_evaluation_that_outlives_a_policy_change_is_served() -> None:
+    generation = {"value": 0}
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Gated:
+        rule = "vulnerability"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            started.set()
+            await release.wait()
+            return []
+
+    cache = _cache()
+    evaluator = PackageEvaluator(
+        (_Gated(),),
+        Policy(),
+        EvaluationRequest(
+            cache=cache,
+            revision=7,
+            revision_at_start=0,
+            get_current_revision=lambda: generation["value"],
+        ),
+    )
+
+    pending = asyncio.create_task(evaluator.evaluate_package(_PACKAGE, _CONTEXT))
+    await started.wait()
+    generation["value"] = 1
+    release.set()
+    decision = await pending
+
+    assert decision.action is DecisionAction.ALLOW
+    stored = await cache.get(decision_cache_key(_PACKAGE, _CONTEXT.project, revision="7:g0"))
+    assert stored is not None
+    assert await cache.get(decision_cache_key(_PACKAGE, _CONTEXT.project, revision="7:g1")) is None
+
+
 async def test_cached_payload_roundtrips_through_json() -> None:
     class _Quiet:
         rule = "vulnerability"

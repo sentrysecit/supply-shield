@@ -156,9 +156,10 @@ def _evaluator(app: FastAPI, settings: Settings, detector: _Dual) -> PackageEval
 
 
 def _key(app: FastAPI, holder: PolicyHolder, package: PackageRef = LODASH) -> str:
+    """Clave que usa un evaluador construido ahora: fingerprint + generación actual."""
     identity = app.state.analyzer_identity
     return decision_cache_key(
-        package, FRONTEND.project, revision=f"{holder.fingerprint}:a{identity}"
+        package, FRONTEND.project, revision=f"{holder.fingerprint}:a{identity}:g{holder.revision}"
     )
 
 
@@ -275,7 +276,7 @@ async def test_exception_revoke_does_not_report_success_when_cleanup_fails(
         )
 
 
-async def test_a_pending_evaluation_across_create_and_revoke_is_rejected(
+async def test_a_pending_evaluation_across_create_and_revoke_is_served(
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
     holder: PolicyHolder,
@@ -300,13 +301,16 @@ async def test_a_pending_evaluation_across_create_and_revoke_is_rejected(
     assert holder.dynamic_exceptions == {}
 
     detector.release.set()
-    with pytest.raises(CacheInvalidationError):
-        await pending
-    assert await cache.get(key) is None
+    decision = await pending
+    assert decision.action is DecisionAction.ALLOW
+    assert await cache.get(key) is not None
+    assert detector.calls == 1
 
     evaluator = _evaluator(admin_app, settings, detector)
     after = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert after.action is DecisionAction.ALLOW
+    assert detector.calls == 2
+    assert await cache.get(_key(admin_app, holder)) is not None
 
 
 async def test_equal_configurations_share_one_cached_decision(

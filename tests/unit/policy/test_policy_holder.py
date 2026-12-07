@@ -84,11 +84,16 @@ def _block_analyzer() -> Analyzer:
 def _build_evaluator(
     holder: PolicyHolder, analyzers: tuple[Analyzer, ...], cache: MemoryCache
 ) -> PackageEvaluator:
-    """Mirror production build_evaluator: uses holder.current and holder.fingerprint."""
+    """Mirror production build_evaluator: current policy, fingerprint and generation guard."""
     return PackageEvaluator(
         analyzers,
         holder.current,
-        EvaluationRequest(cache=cache, revision=holder.fingerprint),
+        EvaluationRequest(
+            cache=cache,
+            revision=holder.fingerprint,
+            revision_at_start=holder.revision,
+            get_current_revision=lambda: holder.revision,
+        ),
     )
 
 
@@ -333,7 +338,7 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
 
     holder = _holder()
     fp1 = holder.fingerprint
-    key1 = decision_cache_key(package, context.project, revision=fp1)
+    key1 = decision_cache_key(package, context.project, revision=f"{fp1}:g0")
 
     evaluator1 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     decision1 = await evaluator1.evaluate_package(package, context)
@@ -344,7 +349,7 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
 
     holder.put_exception(uuid4(), _api_exception("CVE-BLOCK"))
     fp2 = holder.fingerprint
-    key2 = decision_cache_key(package, context.project, revision=fp2)
+    key2 = decision_cache_key(package, context.project, revision=f"{fp2}:g1")
     assert fp1 != fp2
     assert key1 != key2
 
@@ -363,7 +368,7 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
 
     holder = _holder()
     fp_before = holder.fingerprint
-    key_before = decision_cache_key(package, context.project, revision=fp_before)
+    key_before = decision_cache_key(package, context.project, revision=f"{fp_before}:g0")
 
     barrier = asyncio.Barrier(2)
 
@@ -384,7 +389,7 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
     await reload_task
 
     fp_after = holder.fingerprint
-    key_after = decision_cache_key(package, context.project, revision=fp_after)
+    key_after = decision_cache_key(package, context.project, revision=f"{fp_after}:g1")
 
     assert fp_before != fp_after
     assert key_before != key_after
@@ -394,3 +399,30 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
     evaluator2 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     await evaluator2.evaluate_package(package, context)
     assert await cache.get(key_after) is not None
+
+
+async def test_a_revoked_state_does_not_reuse_the_previous_cache_key() -> None:
+    """Revoking an exception must not revive an allow cached under the earlier key."""
+    package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
+    context = RequestContext(project="test-project")
+    cache = MemoryCache.from_settings(Settings(_env_file=None))
+
+    holder = _holder()
+    fp0 = holder.fingerprint
+    key0 = decision_cache_key(package, context.project, revision=f"{fp0}:g0")
+
+    evaluator = _build_evaluator(holder, (_allow_analyzer(),), cache)
+    allow = await evaluator.evaluate_package(package, context)
+    assert allow.action == DecisionAction.ALLOW
+    assert await cache.get(key0) is not None
+
+    exception_id = uuid4()
+    holder.put_exception(exception_id, _api_exception("CVE-BLOCK"))
+    holder.remove_exception(exception_id)
+    assert holder.fingerprint == fp0
+
+    evaluator = _build_evaluator(holder, (_block_analyzer(),), cache)
+    after = await evaluator.evaluate_package(package, context)
+
+    assert after.action is not DecisionAction.ALLOW, f"Stale allow served: {after.action}"
+    assert [finding.rule for finding in after.findings] == ["test_block"]

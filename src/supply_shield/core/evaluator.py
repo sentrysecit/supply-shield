@@ -49,9 +49,9 @@ class EvaluationRequest:
     entra en la clave para no reutilizar una decisión cuando cambia una excepción.
     ``gate`` se comparte entre peticiones; sin ella cada evaluación usa la suya.
     ``revision_at_start`` es el valor de ``holder.revision`` (int) cuando se
-    construye el evaluador, usado como guardia de generación para decisiones
-    en vuelo. ``get_current_revision`` devuelve el valor actual de
-    ``holder.revision`` para comparar antes de almacenar o servir.
+    construye el evaluador: con ``get_current_revision`` puesto, entra también en
+    la clave para que un estado revocado (el fingerprint vuelve a un valor
+    anterior) no reutilice claves de antes.
     """
 
     cache: Cache | None = None
@@ -91,11 +91,18 @@ class PackageEvaluator:
         self._revision_at_start = options.revision_at_start
         self._get_current_revision = options.get_current_revision
 
-    def _generation_still_current(self) -> bool:
-        """Devuelve True si la revisión de la política no cambió desde que se creó el evaluador."""
+    def _cache_revision(self) -> int | str:
+        """Revisión que entra en la clave: la del llamador más la generación del holder.
+
+        ``revision_at_start`` es la revisión monótona de ``PolicyHolder`` al construir
+        el evaluador. Sumarla a la clave hace que dos estados con el mismo contenido
+        (por ejemplo, revocar una excepción devuelve el fingerprint anterior) nunca
+        compartan clave: una decisión de antes del hallazgo bloqueante no puede
+        reutilizarse tras la revocación.
+        """
         if self._get_current_revision is None:
-            return True
-        return self._get_current_revision() == self._revision_at_start
+            return self._revision
+        return f"{self._revision}:g{self._revision_at_start}"
 
     async def evaluate_package(
         self,
@@ -103,13 +110,17 @@ class PackageEvaluator:
         context: RequestContext,
     ) -> PolicyDecision:
         """Decide qué hacer con ``package`` pedido desde ``context``."""
-        key = decision_cache_key(package, context.project, revision=self._revision)
+        key = decision_cache_key(package, context.project, revision=self._cache_revision())
         cached = (
             await self._cached(key)
             if self._cache_decisions and self._generation_still_current()
             else None
         )
         if cached is not None:
+            if not self._generation_still_current():
+                raise CacheInvalidationError(
+                    f"evaluation for {package.purl} computed under stale policy generation"
+                )
             _audit(package, context, cached, cached=True)
             return cached
         gate_key = f"{key}:analyzers:{self._analyzer_scope}"

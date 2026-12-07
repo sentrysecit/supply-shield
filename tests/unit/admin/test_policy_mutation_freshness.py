@@ -71,8 +71,9 @@ def _write(path: Path, content: str) -> None:
 
 
 def _decision_key(app: FastAPI, holder: PolicyHolder, package: PackageRef = LODASH) -> str:
+    """Clave de un evaluador construido ahora: fingerprint, analizadores y generación."""
     identity = app.state.analyzer_identity
-    revision = f"{holder.fingerprint}:a{identity}"
+    revision = f"{holder.fingerprint}:a{identity}:g{holder.revision}"
     return decision_cache_key(package, FRONTEND.project, revision=revision)
 
 
@@ -98,6 +99,7 @@ async def test_creating_an_exception_drops_the_decision_of_its_package(
 ) -> None:
     evaluator, detector = _harness(admin_app, admin_settings())
     fingerprint = holder.fingerprint
+    generation = holder.revision
 
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
@@ -110,7 +112,9 @@ async def test_creating_an_exception_drops_the_decision_of_its_package(
     identity = admin_app.state.analyzer_identity
     assert (
         await admin_app.state.decision_cache.get(
-            decision_cache_key(LODASH, FRONTEND.project, revision=f"{fingerprint}:a{identity}")
+            decision_cache_key(
+                LODASH, FRONTEND.project, revision=f"{fingerprint}:a{identity}:g{generation}"
+            )
         )
         is None
     )
@@ -159,6 +163,7 @@ async def test_revoking_an_exception_leaves_unrelated_decisions_intact(
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
     await evaluator.evaluate_package(other, FRONTEND)
+    lodash_key = _decision_key(admin_app, holder)
     other_key = _decision_key(admin_app, holder, other)
 
     created = (await admin.post(URL, json=_body())).json()
@@ -167,7 +172,7 @@ async def test_revoking_an_exception_leaves_unrelated_decisions_intact(
         json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
     )
 
-    assert await admin_app.state.decision_cache.get(_decision_key(admin_app, holder)) is None
+    assert await admin_app.state.decision_cache.get(lodash_key) is None
     assert await admin_app.state.decision_cache.get(other_key) is not None
 
 
