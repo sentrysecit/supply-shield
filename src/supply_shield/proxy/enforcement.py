@@ -112,6 +112,15 @@ def build_evaluator(
     identity = getattr(state, "analyzer_identity", None)
     if isinstance(identity, str) and identity:
         revision = f"{revision}:a{identity}"
+    # Include typosquatting thresholds in the revision so decisions are not
+    # shared across different detector configurations.
+    revision = (
+        f"{revision}"
+        f":t{settings.typosquatting_report_threshold}"
+        f":m{settings.typosquatting_medium_threshold}"
+        f":h{settings.typosquatting_high_threshold}"
+        f":c{settings.typosquatting_critical_threshold}"
+    )
     raw = getattr(state, "analyzers", ())
     analyzers: list[Analyzer] = list(raw) if isinstance(raw, tuple | list) else []
     confusion = getattr(state, "dependency_confusion", None)
