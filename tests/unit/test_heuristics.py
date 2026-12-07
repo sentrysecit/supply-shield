@@ -259,6 +259,75 @@ async def test_install_scripts_allows_pypi_unknown_version() -> None:
     assert findings == []
 
 
+async def test_install_scripts_npm_exact_version_wins_over_earlier_equivalent_release() -> None:
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0.0-b.1", published_at=published, scripts={}),
+        PackageRelease(
+            version="1.0.0-beta.1",
+            published_at=published,
+            scripts={"postinstall": "node x"},
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "evil",
+        "1.0.0-beta.1",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.NPM, "evil", "1.0.0-beta.1")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.CRITICAL]
+
+
+async def test_install_scripts_pypi_equivalence_ignores_case() -> None:
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(
+            version="1.0.0-RC.1",
+            published_at=published,
+            scripts={"sdist-only": "x"},
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "lib",
+        "1.0.0-rc.1",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "lib", "1.0.0-rc.1")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.MEDIUM]
+
+
+async def test_install_scripts_npm_case_variant_is_not_equivalent() -> None:
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(
+            version="1.0.0-RC.1",
+            published_at=published,
+            scripts={"postinstall": "node x"},
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "evil",
+        "1.0.0-rc.1",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.NPM, "evil", "1.0.0-rc.1")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert findings == []
+
+
 async def test_policy_does_not_block_pypi_sdist_only_finding() -> None:
     policy = load_policy(_REPO_POLICY)
     finding = Finding(

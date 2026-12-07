@@ -15,16 +15,18 @@ def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> dict[str, s
         return metadata.scripts
     for release in metadata.versions:
         if release.version == version:
-            if release.scripts is not None:
-                return release.scripts
-            return metadata.scripts
+            return release.scripts if release.scripts is not None else metadata.scripts
+    if metadata.package.ecosystem == Ecosystem.PYPI:
         try:
-            if Version(release.version) == Version(version):
-                if release.scripts is not None:
-                    return release.scripts
-                return metadata.scripts
+            target = Version(version)
         except InvalidVersion:
-            continue
+            return metadata.scripts
+        for release in metadata.versions:
+            try:
+                if Version(release.version) == target:
+                    return release.scripts if release.scripts is not None else metadata.scripts
+            except InvalidVersion:
+                continue
     return metadata.scripts
 
 
