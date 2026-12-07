@@ -31,8 +31,8 @@ _logger = structlog.get_logger(__name__)
 class EvaluationGate:
     """Comparte una sola corrida entre evaluaciones simultáneas de la misma clave.
 
-    El escaneo de un lockfile y dos peticiones a la vez usan la misma compuerta
-    para no consultar OSV dos veces por el mismo paquete.
+    La clave incluye la identidad del conjunto de analizadores para no mezclar
+    decisiones de evaluadores distintos aunque el paquete y la política coincidan.
     """
 
     def __init__(self) -> None:
@@ -58,9 +58,10 @@ class EvaluationRequest:
 class PackageEvaluator:
     """Corre los detectores de un paquete y devuelve la decisión de la política.
 
-    Una decisión ya cacheada para esta revisión de la política se devuelve sin
-    llamar detectores. Una decisión degradada no se guarda: cuando la fuente
-    vuelva, la siguiente petición tiene que poder verla.
+    Una decisión ya cacheada para esta revisión de la política solo se reutiliza
+    si todos los detectores declaran ``decision_cacheable = True``. Un detector
+    dinámico obliga a evaluar de nuevo para no ocultar avisos publicados dentro
+    del TTL. Una decisión degradada nunca se guarda.
     """
 
     def __init__(
@@ -71,6 +72,10 @@ class PackageEvaluator:
     ) -> None:
         options = evaluation if evaluation is not None else EvaluationRequest()
         self._analyzers = tuple(analyzers)
+        self._analyzer_scope = ":".join(str(id(analyzer)) for analyzer in self._analyzers)
+        self._cache_decisions = all(
+            getattr(analyzer, "decision_cacheable", False) is True for analyzer in self._analyzers
+        )
         self._policy = policy
         self._cache = options.cache
         self._revision = options.revision
@@ -84,16 +89,17 @@ class PackageEvaluator:
     ) -> PolicyDecision:
         """Decide qué hacer con ``package`` pedido desde ``context``."""
         key = decision_cache_key(package, context.project, revision=self._revision)
-        cached = await self._cached(key)
+        cached = await self._cached(key) if self._cache_decisions else None
         if cached is not None:
             _audit(package, context, cached, cached=True)
             return cached
-        task = await self._start(package, context, key)
+        gate_key = f"{key}:analyzers:{self._analyzer_scope}"
+        task = await self._start(package, context, key, gate_key)
         try:
             decision = await asyncio.shield(task)
         finally:
             if task.done():
-                self._gate.inflight.pop(key, None)
+                self._gate.inflight.pop(gate_key, None)
         _audit(package, context, decision, cached=False)
         return decision
 
@@ -102,15 +108,16 @@ class PackageEvaluator:
         package: PackageRef,
         context: RequestContext,
         key: str,
+        gate_key: str,
     ) -> asyncio.Task[PolicyDecision]:
         async with self._gate.lock:
-            task = self._gate.inflight.get(key)
+            task = self._gate.inflight.get(gate_key)
             if task is None:
                 task = asyncio.create_task(
                     self._compute(package, context, key),
-                    name=f"evaluate:{key}",
+                    name=f"evaluate:{gate_key}",
                 )
-                self._gate.inflight[key] = task
+                self._gate.inflight[gate_key] = task
             return task
 
     async def _compute(
@@ -124,7 +131,7 @@ class PackageEvaluator:
         if failed:
             decision = apply_failures(decision, failed, context, self._policy)
         cache = self._cache
-        if cache is not None and not decision.degraded:
+        if cache is not None and self._cache_decisions and not decision.degraded:
             await self._store(cache, key, package, decision)
         self._count(decision, context, failed)
         return decision
