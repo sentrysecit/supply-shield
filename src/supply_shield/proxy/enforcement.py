@@ -38,7 +38,11 @@ from supply_shield.cache.redis import RedisCache
 from supply_shield.config import DEFAULT_ANALYZER_TIMEOUT_SECONDS, Settings
 from supply_shield.core.analyzer import Analyzer
 from supply_shield.core.enums import DecisionAction, Ecosystem
-from supply_shield.core.evaluator import EvaluationGate, EvaluationRequest, PackageEvaluator
+from supply_shield.core.evaluator import (
+    EvaluationGate,
+    EvaluationRequest,
+    PackageEvaluator,
+)
 from supply_shield.core.package_ref import PackageRef
 from supply_shield.core.package_release import PackageRelease
 from supply_shield.core.policy_decision import PolicyDecision
@@ -166,8 +170,8 @@ async def decide_versions(
     metadata: UpstreamMetadata | None,
     target: EnforcementTarget,
 ) -> dict[str, PolicyDecision]:
-    """Evalúa 500 versiones y marca el excedente como WARN degradado, sin omitirlo."""
-    evaluator = build_evaluator(app, settings, metadata)
+    """Evalúa versiones con límite de 500; el excedente usa solo analizadores OSV si existen."""
+    full_evaluator = build_evaluator(app, settings, metadata)
     versions = tuple(dict.fromkeys(target.versions))
     if len(versions) > _MAX_VERSION_EVALUATIONS:
         _log.warning(
@@ -177,35 +181,52 @@ async def decide_versions(
             evaluated=_MAX_VERSION_EVALUATIONS,
         )
     repository = target.repository if target.repository is not None else decision_log_from(app)
-    recorded = EnforcementTarget(
+
+    # Warm OSV for all unique versions
+    await _warm_osv_all(app, target)
+
+    # Evaluate first 500 with full evaluator (all analyzers)
+    first_batch = EnforcementTarget(
         target.ecosystem,
         target.name,
         versions[:_MAX_VERSION_EVALUATIONS],
         target.context,
         repository,
     )
-    await _warm_osv(app, recorded)
-    decisions = await evaluate_versions(evaluator, recorded)
+    decisions = await evaluate_versions(full_evaluator, first_batch)
+
+    # Handle overflow versions (>500)
     if len(versions) > _MAX_VERSION_EVALUATIONS:
-        capped = PolicyDecision(
-            action=DecisionAction.WARN,
-            reasons=(
-                "Evaluación de metadata limitada a 500 versiones; "
-                "la descarga directa se evalúa por separado.",
-            ),
-            degraded=True,
-        )
-        for version in versions[_MAX_VERSION_EVALUATIONS:]:
-            decisions.setdefault(version, capped)
+        overflow_versions = versions[_MAX_VERSION_EVALUATIONS:]
+        osv_evaluator = _build_osv_only_evaluator(app, settings, metadata)
+        if osv_evaluator is not None:
+            # Evaluate overflow with OSV-only analyzers, no audit events or writes
+            overflow_target = EnforcementTarget(
+                target.ecosystem,
+                target.name,
+                overflow_versions,
+                target.context,
+                None,  # No repository writes for overflow
+            )
+            overflow_decisions = await evaluate_versions_quiet(osv_evaluator, overflow_target)
+            decisions.update(overflow_decisions)
+        else:
+            # No OSV analyzers: explicit degraded WARN fallback
+            capped = PolicyDecision(
+                action=DecisionAction.WARN,
+                reasons=(
+                    "Evaluación de metadata limitada a 500 versiones; "
+                    "la descarga directa se evalúa por separado.",
+                ),
+                degraded=True,
+            )
+            for version in overflow_versions:
+                decisions.setdefault(version, capped)
     return decisions
 
 
-async def _warm_osv(app: object, target: EnforcementTarget) -> None:
-    """Una consulta de OSV por paquete cuando la metadata trae varias versiones.
-
-    Un archivo es una sola versión y sigue el camino de siempre. El packument
-    no puede esperar a que cada versión histórica pida la suya.
-    """
+async def _warm_osv_all(app: object, target: EnforcementTarget) -> None:
+    """Calienta OSV para todas las versiones únicas del objetivo."""
     client = getattr(getattr(app, "state", None), "osv_client", None)
     if not isinstance(client, OsvClient):
         return
@@ -217,6 +238,81 @@ async def _warm_osv(app: object, target: EnforcementTarget) -> None:
             continue
     if packages:
         await client.warm(packages, target.context)
+
+
+def _build_osv_only_evaluator(
+    app: object,
+    settings: Settings,
+    metadata: UpstreamMetadata | None,
+) -> PackageEvaluator | None:
+    """Construye un evaluador solo con analizadores OSV (decision_cacheable=True)."""
+    state = getattr(app, "state", None)
+    raw = getattr(state, "analyzers", ()) if state is not None else ()
+    analyzers: list[Analyzer] = list(raw) if isinstance(raw, tuple | list) else []
+    osv_analyzers = [a for a in analyzers if getattr(a, "decision_cacheable", False) is True]
+    if not osv_analyzers:
+        return None
+    eval_request = EvaluationRequest(
+        cache=None,
+        revision=_get_revision(state),
+        timeout_seconds=_get_timeout(state),
+    )
+    return PackageEvaluator(
+        osv_analyzers,
+        _get_policy(app, state),
+        eval_request,
+    )
+
+
+def _get_policy(app: object, state: object | None) -> Policy:
+    holder = getattr(state, "policy_holder", None) if state is not None else None
+    if isinstance(holder, PolicyHolder):
+        return holder.current
+    return Policy()
+
+
+def _get_revision(state: object | None) -> int:
+    holder = getattr(state, "policy_holder", None) if state is not None else None
+    if isinstance(holder, PolicyHolder):
+        return holder.revision
+    return 0
+
+
+def _get_timeout(state: object | None) -> float:
+    timeout = getattr(state, "analyzer_timeout_seconds", DEFAULT_ANALYZER_TIMEOUT_SECONDS)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+        return DEFAULT_ANALYZER_TIMEOUT_SECONDS
+    return float(timeout)
+
+
+async def evaluate_versions_quiet(
+    evaluator: PackageEvaluator,
+    target: EnforcementTarget,
+) -> dict[str, PolicyDecision]:
+    """Evalúa versiones sin emitir eventos de auditoría ni escribir en repositorio."""
+
+    async def one(version: str) -> tuple[str, PolicyDecision] | None:
+        try:
+            package = PackageRef.of(target.ecosystem, target.name, version)
+        except ValidationError:
+            _log.warning(
+                "enforcement.version_skipped",
+                package=target.name,
+                version=version,
+            )
+            return None
+        decision = await evaluator.evaluate_package(package, target.context)
+        # No _store call - skip repository writes for overflow
+        return version, decision
+
+    results = await asyncio.gather(*(one(version) for version in dict.fromkeys(target.versions)))
+    decided: dict[str, PolicyDecision] = {}
+    for item in results:
+        if item is None:
+            continue
+        version, decision = item
+        decided[version] = decision
+    return decided
 
 
 async def evaluate_versions(
@@ -287,7 +383,11 @@ def newest_version(versions: Sequence[str]) -> str | None:
 
 
 def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]) -> None:
-    """Quita las versiones bloqueadas y reubica ``latest`` si apuntaba a una de ellas."""
+    """Quita las versiones bloqueadas y reubica ``latest`` si apuntaba a una de ellas.
+
+    Si no existe una versión estable (SemVer) de reemplazo, se omite ``latest``
+    en lugar de seleccionar una prerelease o tag arbitrario.
+    """
     versions = versions_of(packument)
     for version in [version for version in versions if version in blocked]:
         del versions[version]
@@ -296,12 +396,28 @@ def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]
         return
     latest = tags.get("latest")
     if isinstance(latest, str) and latest not in versions:
-        replacement = newest_version([version for version in versions if isinstance(version, str)])
-        if replacement is not None:
-            tags["latest"] = replacement
+        # Find the newest STABLE version as replacement
+        available_versions = [version for version in versions if isinstance(version, str)]
+        stable_versions = [v for v in available_versions if _is_stable_version(v)]
+        if stable_versions:
+            # Use the newest stable version
+            replacement = newest_version(stable_versions)
+            if replacement is not None:
+                tags["latest"] = replacement
+        else:
+            # No stable replacement: omit latest entirely
+            tags.pop("latest", None)
     for tag, version in list(tags.items()):
         if isinstance(version, str) and version not in versions:
             del tags[tag]
+
+
+def _is_stable_version(version: str) -> bool:
+    """Check if a version string represents a stable (non-prerelease) SemVer."""
+    try:
+        return not Version(version).is_prerelease
+    except InvalidVersion:
+        return False
 
 
 def parsed_distribution(filename: str) -> tuple[str, str] | None:

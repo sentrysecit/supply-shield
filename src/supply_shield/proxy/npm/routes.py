@@ -6,12 +6,14 @@ decodificado una vez por el servidor ASGI y no se vuelve a decodificar.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import httpx
 import structlog
 from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
+from packaging.version import InvalidVersion, Version
 
 from supply_shield.api.auth import get_request_context
 from supply_shield.config import Settings, get_settings
@@ -178,6 +180,14 @@ async def get_scoped_packument(
     return await _serve_packument(f"{scope}/{name}", request, proxy)
 
 
+def _is_stable_version(version: str) -> bool:
+    """Check if a version string represents a stable (non-prerelease) SemVer."""
+    try:
+        return not Version(version).is_prerelease
+    except InvalidVersion:
+        return False
+
+
 async def _apply_npm_policy(
     request: Request,
     proxy: _ProxyRequest,
@@ -192,7 +202,23 @@ async def _apply_npm_policy(
         if isinstance(tags, dict)
         else []
     )
-    prioritized = tuple(dict.fromkeys([*tagged, *versions_of(packument)]))
+    # Prioritize untagged versions newest-first using packument time metadata
+    time_data = packument.get("time", {}) if isinstance(packument.get("time"), dict) else {}
+    all_versions = list(versions_of(packument).keys())
+    untagged = [v for v in all_versions if v not in tagged]
+
+    # Sort untagged by publish time, newest first (None times go to end)
+    def _version_time(version: str) -> datetime:
+        t = time_data.get(version)
+        if isinstance(t, str):
+            try:
+                return datetime.fromisoformat(t.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+        return datetime.min.replace(tzinfo=UTC)
+
+    untagged_sorted = sorted(untagged, key=_version_time, reverse=True)
+    prioritized = tuple(dict.fromkeys([*tagged, *untagged_sorted]))
     decisions = await decide_versions(
         request.app,
         proxy.settings,
@@ -222,11 +248,13 @@ async def _apply_npm_policy(
                 for version, decision in decisions.items()
                 if decision.action is not DecisionAction.BLOCK and not decision.degraded
             ]
-            replacement = newest_version(allowed)
-            if replacement is None and allowed:
-                replacement = allowed[0]
-            if replacement is not None:
-                tags["latest"] = replacement
+            # Only replace latest with a stable version; omit if only prereleases remain
+            stable_allowed = [v for v in allowed if _is_stable_version(v)]
+            if stable_allowed:
+                replacement = newest_version(stable_allowed)
+                if replacement is not None:
+                    tags["latest"] = replacement
+            # If no stable replacement, latest remains omitted
     blocked = blocked_versions(decisions)
     if blocked:
         _log.info("npm.packument.versions_blocked", package=package, versions=sorted(blocked))
