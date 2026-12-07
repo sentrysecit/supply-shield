@@ -197,6 +197,7 @@ async def test_a_degraded_decision_is_not_cached() -> None:
 
     class _Boom:
         rule = "vulnerability"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             nonlocal calls
@@ -218,6 +219,7 @@ async def test_a_new_policy_revision_does_not_reuse_the_decision() -> None:
 
     class _Quiet:
         rule = "vulnerability"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             nonlocal calls
@@ -229,6 +231,38 @@ async def test_a_new_policy_revision_does_not_reuse_the_decision() -> None:
     await _evaluator((_Quiet(),), cache=cache, revision=1).evaluate_package(_PACKAGE, _CONTEXT)
     await _evaluator((_Quiet(),), cache=cache, revision=2).evaluate_package(_PACKAGE, _CONTEXT)
 
+    assert calls == 2
+
+
+async def test_a_changed_dynamic_analysis_is_not_served_from_decision_cache() -> None:
+    calls = 0
+
+    class _Changing:
+        rule = "vulnerability"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal calls
+            del context
+            calls += 1
+            if calls == 1:
+                return []
+            return [
+                Finding(
+                    rule="vulnerability",
+                    severity=Severity.CRITICAL,
+                    source="osv",
+                    detail="new advisory",
+                    package=package,
+                    advisory_ids=("GHSA-NEW-0001",),
+                )
+            ]
+
+    evaluator = _evaluator((_Changing(),), cache=_cache())
+    first = await evaluator.evaluate_package(_PACKAGE, _CONTEXT)
+    second = await evaluator.evaluate_package(_PACKAGE, _CONTEXT)
+
+    assert first.action is DecisionAction.ALLOW
+    assert second.action is DecisionAction.BLOCK
     assert calls == 2
 
 
@@ -245,6 +279,7 @@ async def test_hot_cache_skips_detectors_and_stays_under_ten_milliseconds() -> N
 
     class _Counted:
         rule = "vulnerability"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             nonlocal calls
@@ -301,11 +336,90 @@ async def test_concurrent_calls_share_one_run() -> None:
     assert started == 1
 
 
+async def test_shared_gate_reuses_the_same_analyzer_instances_across_evaluators() -> None:
+    started = 0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Wait:
+        rule = "vulnerability"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal started
+            del package, context
+            started += 1
+            entered.set()
+            await release.wait()
+            return []
+
+    shared = _Wait()
+    gate = EvaluationGate()
+    first = _evaluator((shared,), cache=_cache(), gate=gate)
+    second = _evaluator((shared,), cache=_cache(), gate=gate)
+    first_task = asyncio.create_task(first.evaluate_package(_PACKAGE, _CONTEXT))
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    second_task = asyncio.create_task(second.evaluate_package(_PACKAGE, _CONTEXT))
+    await asyncio.sleep(0)
+    try:
+        assert started == 1
+        assert len(gate.inflight) == 1
+    finally:
+        release.set()
+        await asyncio.gather(first_task, second_task)
+
+
+async def test_shared_gate_does_not_mix_different_analyzer_sets() -> None:
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _SlowAllow:
+        rule = "install_scripts"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del package, context
+            first_started.set()
+            await release.wait()
+            return []
+
+    class _Block:
+        rule = "vulnerability"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            second_started.set()
+            return [
+                Finding(
+                    rule="vulnerability",
+                    severity=Severity.CRITICAL,
+                    source="osv",
+                    detail="proxy-only advisory",
+                    package=package,
+                )
+            ]
+
+    gate = EvaluationGate()
+    allowing = _evaluator((_SlowAllow(),), cache=_cache(), gate=gate)
+    blocking = _evaluator((_Block(),), cache=_cache(), gate=gate)
+    first_task = asyncio.create_task(allowing.evaluate_package(_PACKAGE, _CONTEXT))
+    await asyncio.wait_for(first_started.wait(), timeout=1)
+    second_task = asyncio.create_task(blocking.evaluate_package(_PACKAGE, _CONTEXT))
+    try:
+        await asyncio.wait_for(second_started.wait(), timeout=1)
+    finally:
+        release.set()
+        await asyncio.gather(first_task, second_task)
+
+    second = await second_task
+    assert second.action is DecisionAction.BLOCK
+
+
 async def test_invalidating_an_advisory_drops_the_cached_decision() -> None:
     calls = 0
 
     class _Advisory:
         rule = "vulnerability"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             nonlocal calls
@@ -335,7 +449,7 @@ async def test_invalidating_an_advisory_drops_the_cached_decision() -> None:
 
 
 @respx.mock
-async def test_all_detectors_run_once_and_the_second_lookup_is_cached() -> None:
+async def test_all_detectors_run_again_when_decision_cache_is_disabled() -> None:
     route = respx.post("https://api.osv.dev/v1/querybatch").mock(
         return_value=httpx.Response(200, json={"results": [{"vulns": []}]})
     )
@@ -361,7 +475,7 @@ async def test_all_detectors_run_once_and_the_second_lookup_is_cached() -> None:
     assert first.findings == ()
     assert second == first
     assert set(calls) == {analyzer.rule for analyzer in real}
-    assert all(count == 1 for count in calls.values())
+    assert all(count == 2 for count in calls.values())
     assert route.call_count == 1
 
 
@@ -370,6 +484,7 @@ async def test_an_invalid_cached_payload_is_treated_as_a_miss() -> None:
 
     class _Quiet:
         rule = "vulnerability"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             nonlocal calls
@@ -393,6 +508,7 @@ async def test_an_invalid_cached_payload_is_treated_as_a_miss() -> None:
 async def test_cached_payload_roundtrips_through_json() -> None:
     class _Quiet:
         rule = "vulnerability"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             del package, context

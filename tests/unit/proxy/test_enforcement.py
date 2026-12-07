@@ -19,13 +19,14 @@ from supply_shield.core import (
     RequestContext,
     Severity,
 )
-from supply_shield.core.evaluator import PackageEvaluator
+from supply_shield.core.evaluator import EvaluationGate, PackageEvaluator
 from supply_shield.logging import configure_logging
 from supply_shield.policy import Policy
 from supply_shield.proxy.enforcement import (
     DECISION_HEADER,
     EnforcementTarget,
     blocked_versions,
+    build_evaluator,
     decide_versions,
     drop_blocked_npm_versions,
     evaluate_versions,
@@ -185,6 +186,15 @@ def _many_npm_versions(count: int) -> dict[str, object]:
         "versions": versions,
         "dist-tags": {"latest": f"{count}.0.0"},
     }
+
+
+def test_evaluator_without_metadata_is_reused_for_the_same_configuration() -> None:
+    app = SimpleNamespace(state=SimpleNamespace(analyzers=(), evaluation_gate=EvaluationGate()))
+    settings = Settings.model_validate({"_env_file": None})
+
+    first = build_evaluator(app, settings, None)
+    second = build_evaluator(app, settings, None)
+    assert first is second
 
 
 def test_newest_version_skips_prereleases() -> None:
