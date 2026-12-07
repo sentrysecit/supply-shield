@@ -155,11 +155,18 @@ def _evaluator(app: FastAPI, settings: Settings, detector: _Dual) -> PackageEval
     return build_evaluator(app, settings, None)
 
 
-def _key(app: FastAPI, holder: PolicyHolder, package: PackageRef = LODASH) -> str:
+def _key(
+    app: FastAPI, holder: PolicyHolder, settings: Settings, package: PackageRef = LODASH
+) -> str:
     identity = app.state.analyzer_identity
-    return decision_cache_key(
-        package, FRONTEND.project, revision=f"{holder.fingerprint}:a{identity}"
+    revision = (
+        f"{holder.fingerprint}:a{identity}"
+        f":t{settings.typosquatting_report_threshold}"
+        f":m{settings.typosquatting_medium_threshold}"
+        f":h{settings.typosquatting_high_threshold}"
+        f":c{settings.typosquatting_critical_threshold}"
     )
+    return decision_cache_key(package, FRONTEND.project, revision=revision)
 
 
 async def _settle(detector: _Dual, calls: int) -> None:
@@ -182,7 +189,7 @@ async def test_reload_does_not_report_success_when_invalidation_fails(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
-    assert await cache.get(_key(admin_app, holder)) is not None
+    assert await cache.get(_key(admin_app, holder, settings)) is not None
     fingerprint = holder.fingerprint
     revision = holder.revision
 
@@ -224,7 +231,7 @@ async def test_a_stale_allow_is_not_revived_after_recovery_and_a_to_b_to_a(
     recovered = await admin.post(POLICY_URL, json={})
     assert recovered.status_code == httpx.codes.OK
     assert holder.fingerprint == fingerprint
-    assert await cache.get(_key(admin_app, holder)) is None
+    assert await cache.get(_key(admin_app, holder, settings)) is None
 
     evaluator = _evaluator(admin_app, settings, detector)
     detector.finds = True
@@ -244,7 +251,7 @@ async def test_exception_create_does_not_report_success_when_cleanup_fails(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
-    assert await cache.get(_key(admin_app, holder)) is not None
+    assert await cache.get(_key(admin_app, holder, settings)) is not None
 
     fake.fail_invalidation = True
     with pytest.raises(CacheInvalidationError):
@@ -290,7 +297,7 @@ async def test_a_pending_evaluation_across_create_and_revoke_is_rejected(
     pending = asyncio.create_task(evaluator.evaluate_package(LODASH, FRONTEND))
     await _settle(detector, 1)
 
-    key = _key(admin_app, holder)
+    key = _key(admin_app, holder, settings)
     created = (await admin.post(URL, json=_body())).json()
     revoked = await admin.post(
         f"{URL}/{created['id']}/revoke",
@@ -320,7 +327,7 @@ async def test_equal_configurations_share_one_cached_decision(
     first = _evaluator(admin_app, settings, detector)
     decision = await first.evaluate_package(LODASH, FRONTEND)
     assert decision.action is DecisionAction.ALLOW
-    stored = await cache.get(_key(admin_app, holder))
+    stored = await cache.get(_key(admin_app, holder, settings))
     assert stored is not None
     assert detector.calls == 1
 
@@ -342,8 +349,8 @@ async def test_targeted_invalidation_keeps_unrelated_decisions(
 
     await evaluator.evaluate_package(LODASH, FRONTEND)
     await evaluator.evaluate_package(EXPRESS, FRONTEND)
-    lodash_key = _key(admin_app, holder)
-    express_key = _key(admin_app, holder, EXPRESS)
+    lodash_key = _key(admin_app, holder, settings)
+    express_key = _key(admin_app, holder, settings, EXPRESS)
 
     created = (await admin.post(URL, json=_body())).json()
 
@@ -353,8 +360,8 @@ async def test_targeted_invalidation_keeps_unrelated_decisions(
     evaluator = _evaluator(admin_app, settings, detector)
     await evaluator.evaluate_package(LODASH, FRONTEND)
     await evaluator.evaluate_package(EXPRESS, FRONTEND)
-    lodash_key = _key(admin_app, holder)
-    express_key = _key(admin_app, holder, EXPRESS)
+    lodash_key = _key(admin_app, holder, settings)
+    express_key = _key(admin_app, holder, settings, EXPRESS)
 
     revoked = await admin.post(
         f"{URL}/{created['id']}/revoke",

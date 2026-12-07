@@ -70,9 +70,17 @@ def _write(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def _decision_key(app: FastAPI, holder: PolicyHolder, package: PackageRef = LODASH) -> str:
+def _decision_key(
+    app: FastAPI, holder: PolicyHolder, settings: Settings, package: PackageRef = LODASH
+) -> str:
     identity = app.state.analyzer_identity
-    revision = f"{holder.fingerprint}:a{identity}"
+    revision = (
+        f"{holder.fingerprint}:a{identity}"
+        f":t{settings.typosquatting_report_threshold}"
+        f":m{settings.typosquatting_medium_threshold}"
+        f":h{settings.typosquatting_high_threshold}"
+        f":c{settings.typosquatting_critical_threshold}"
+    )
     return decision_cache_key(package, FRONTEND.project, revision=revision)
 
 
@@ -101,7 +109,11 @@ async def test_creating_an_exception_drops_the_decision_of_its_package(
 
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
-    assert await admin_app.state.decision_cache.get(_decision_key(admin_app, holder)) is not None
+    settings = admin_settings()
+    assert (
+        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, settings))
+        is not None
+    )
 
     response = await admin.post(URL, json=_body())
 
@@ -110,7 +122,11 @@ async def test_creating_an_exception_drops_the_decision_of_its_package(
     identity = admin_app.state.analyzer_identity
     assert (
         await admin_app.state.decision_cache.get(
-            decision_cache_key(LODASH, FRONTEND.project, revision=f"{fingerprint}:a{identity}")
+            decision_cache_key(
+                LODASH,
+                FRONTEND.project,
+                revision=f"{fingerprint}:a{identity}:t{settings.typosquatting_report_threshold}:m{settings.typosquatting_medium_threshold}:h{settings.typosquatting_high_threshold}:c{settings.typosquatting_critical_threshold}",
+            )
         )
         is None
     )
@@ -159,7 +175,8 @@ async def test_revoking_an_exception_leaves_unrelated_decisions_intact(
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
     await evaluator.evaluate_package(other, FRONTEND)
-    other_key = _decision_key(admin_app, holder, other)
+    settings = admin_settings()
+    other_key = _decision_key(admin_app, holder, settings, other)
 
     created = (await admin.post(URL, json=_body())).json()
     await admin.post(
@@ -167,7 +184,9 @@ async def test_revoking_an_exception_leaves_unrelated_decisions_intact(
         json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
     )
 
-    assert await admin_app.state.decision_cache.get(_decision_key(admin_app, holder)) is None
+    assert (
+        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, settings)) is None
+    )
     assert await admin_app.state.decision_cache.get(other_key) is not None
 
 
@@ -287,4 +306,8 @@ async def test_a_failed_reload_keeps_the_cached_decisions(
 
     assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
     assert holder.fingerprint == fingerprint
-    assert await admin_app.state.decision_cache.get(_decision_key(admin_app, holder)) is not None
+    settings = admin_settings()
+    assert (
+        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, settings))
+        is not None
+    )
