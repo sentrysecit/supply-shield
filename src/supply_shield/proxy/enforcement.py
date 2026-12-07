@@ -146,7 +146,7 @@ async def decide_versions(
     metadata: UpstreamMetadata | None,
     target: EnforcementTarget,
 ) -> dict[str, PolicyDecision]:
-    """Evalúa como máximo 500 versiones únicas y conserva su orden original."""
+    """Evalúa 500 versiones y marca el excedente como WARN degradado, sin omitirlo."""
     evaluator = build_evaluator(app, settings, metadata)
     versions = tuple(dict.fromkeys(target.versions))
     if len(versions) > _MAX_VERSION_EVALUATIONS:
@@ -165,7 +165,19 @@ async def decide_versions(
         repository,
     )
     await _warm_osv(app, recorded)
-    return await evaluate_versions(evaluator, recorded)
+    decisions = await evaluate_versions(evaluator, recorded)
+    if len(versions) > _MAX_VERSION_EVALUATIONS:
+        capped = PolicyDecision(
+            action=DecisionAction.WARN,
+            reasons=(
+                "Evaluación de metadata limitada a 500 versiones; "
+                "la descarga directa se evalúa por separado.",
+            ),
+            degraded=True,
+        )
+        for version in versions[_MAX_VERSION_EVALUATIONS:]:
+            decisions.setdefault(version, capped)
+    return decisions
 
 
 async def _warm_osv(app: object, target: EnforcementTarget) -> None:

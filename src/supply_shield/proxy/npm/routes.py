@@ -207,16 +207,20 @@ async def _apply_npm_policy(
     if isinstance(tags, dict):
         latest = tags.get("latest")
         for tag, version in list(tags.items()):
-            if isinstance(version, str) and version not in decisions:
+            if isinstance(version, str) and (
+                version not in decisions or decisions[version].degraded
+            ):
                 del tags[tag]
         if isinstance(latest, str) and (
-            latest not in decisions or decisions[latest].action is DecisionAction.BLOCK
+            latest not in decisions
+            or decisions[latest].degraded
+            or decisions[latest].action is DecisionAction.BLOCK
         ):
             tags.pop("latest", None)
             allowed = [
                 version
                 for version, decision in decisions.items()
-                if decision.action is not DecisionAction.BLOCK
+                if decision.action is not DecisionAction.BLOCK and not decision.degraded
             ]
             replacement = newest_version(allowed)
             if replacement is None and allowed:

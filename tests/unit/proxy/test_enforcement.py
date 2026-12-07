@@ -234,7 +234,10 @@ async def test_metadata_evaluation_is_capped_at_500_unique_versions() -> None:
     )
 
     assert calls == 500
-    assert tuple(decisions) == versions[:500]
+    assert tuple(decisions) == versions
+    assert sum(not decision.degraded for decision in decisions.values()) == 500
+    assert all(decisions[version].degraded for version in versions[500:])
+    assert all(decisions[version].action is DecisionAction.WARN for version in versions[500:])
 
 
 async def test_a_block_is_stored_and_an_allow_is_not() -> None:
