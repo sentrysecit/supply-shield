@@ -361,37 +361,41 @@ class OsvClient:
         async def run_local_public() -> None:
             if not local_indices:
                 return
-            local_packages = [packages[i] for i in local_indices]
-            try:
-                pages = await self._query_chunk(local_packages)
-                for offset, page_ids in enumerate(pages):
-                    identifiers[local_indices[offset]] = page_ids
-            except OsvError as error:
-                logger.warning(
-                    "osv_local_public_query_failed",
-                    package=local_packages[0].registry_name,
-                    versions=[p.version for p in local_packages],
-                    reason=str(error),
-                )
-                failed_public.update(local_indices)
+            for start in range(0, len(local_indices), _QUERY_BATCH_LIMIT):
+                chunk_indices = local_indices[start : start + _QUERY_BATCH_LIMIT]
+                chunk = [packages[i] for i in chunk_indices]
+                try:
+                    pages = await self._query_chunk(chunk)
+                    for offset, page_ids in enumerate(pages):
+                        identifiers[chunk_indices[offset]] = page_ids
+                except OsvError as error:
+                    logger.warning(
+                        "osv_local_public_query_failed",
+                        package=chunk[0].registry_name,
+                        versions=[p.version for p in chunk],
+                        reason=str(error),
+                    )
+                    failed_public.update(chunk_indices)
 
         async def run_local_exact() -> None:
             if not local_indices:
                 return
-            local_packages = [packages[i] for i in local_indices]
-            try:
-                pages = await self._query_chunk(local_packages, preserve_local=True)
-                for offset, page_ids in enumerate(pages):
-                    idx = local_indices[offset]
-                    identifiers[idx] = list(dict.fromkeys([*identifiers[idx], *page_ids]))
-            except OsvError as error:
-                logger.warning(
-                    "osv_local_query_failed",
-                    package=local_packages[0].registry_name,
-                    versions=[p.version for p in local_packages],
-                    reason=str(error),
-                )
-                failed_local.update(local_indices)
+            for start in range(0, len(local_indices), _QUERY_BATCH_LIMIT):
+                chunk_indices = local_indices[start : start + _QUERY_BATCH_LIMIT]
+                chunk = [packages[i] for i in chunk_indices]
+                try:
+                    pages = await self._query_chunk(chunk, preserve_local=True)
+                    for offset, page_ids in enumerate(pages):
+                        idx = chunk_indices[offset]
+                        identifiers[idx] = list(dict.fromkeys([*identifiers[idx], *page_ids]))
+                except OsvError as error:
+                    logger.warning(
+                        "osv_local_query_failed",
+                        package=chunk[0].registry_name,
+                        versions=[p.version for p in chunk],
+                        reason=str(error),
+                    )
+                    failed_local.update(chunk_indices)
 
         await asyncio.gather(run_non_local(), run_local_public(), run_local_exact())
 
