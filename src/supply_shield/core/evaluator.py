@@ -102,6 +102,10 @@ class PackageEvaluator:
         if self._generation_still_current():
             cached = await self._cached(key)
             if cached is not None:
+                if not self._generation_still_current():
+                    raise CacheInvalidationError(
+                        f"evaluation for {package.purl} computed under stale policy generation"
+                    )
                 _audit(package, context, cached, cached=True)
                 return cached
         task = await self._start(package, context, key)
