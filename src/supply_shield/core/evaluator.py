@@ -31,8 +31,8 @@ _logger = structlog.get_logger(__name__)
 class EvaluationGate:
     """Comparte una sola corrida entre evaluaciones simultáneas de la misma clave.
 
-    El escaneo de un lockfile y dos peticiones a la vez usan la misma compuerta
-    para no consultar OSV dos veces por el mismo paquete.
+    La clave incluye la identidad del conjunto de analizadores para no mezclar
+    decisiones de evaluadores distintos aunque el paquete y la política coincidan.
     """
 
     def __init__(self) -> None:
@@ -92,12 +92,13 @@ class PackageEvaluator:
         if cached is not None:
             _audit(package, context, cached, cached=True)
             return cached
-        task = await self._start(package, context, key)
+        gate_key = f"{key}:analyzers:{id(self._analyzers)}"
+        task = await self._start(package, context, key, gate_key)
         try:
             decision = await asyncio.shield(task)
         finally:
             if task.done():
-                self._gate.inflight.pop(key, None)
+                self._gate.inflight.pop(gate_key, None)
         _audit(package, context, decision, cached=False)
         return decision
 
@@ -106,15 +107,16 @@ class PackageEvaluator:
         package: PackageRef,
         context: RequestContext,
         key: str,
+        gate_key: str,
     ) -> asyncio.Task[PolicyDecision]:
         async with self._gate.lock:
-            task = self._gate.inflight.get(key)
+            task = self._gate.inflight.get(gate_key)
             if task is None:
                 task = asyncio.create_task(
                     self._compute(package, context, key),
-                    name=f"evaluate:{key}",
+                    name=f"evaluate:{gate_key}",
                 )
-                self._gate.inflight[key] = task
+                self._gate.inflight[gate_key] = task
             return task
 
     async def _compute(

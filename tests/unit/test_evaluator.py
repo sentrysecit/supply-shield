@@ -336,6 +336,52 @@ async def test_concurrent_calls_share_one_run() -> None:
     assert started == 1
 
 
+async def test_shared_gate_does_not_mix_different_analyzer_sets() -> None:
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _SlowAllow:
+        rule = "install_scripts"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del package, context
+            first_started.set()
+            await release.wait()
+            return []
+
+    class _Block:
+        rule = "vulnerability"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            second_started.set()
+            return [
+                Finding(
+                    rule="vulnerability",
+                    severity=Severity.CRITICAL,
+                    source="osv",
+                    detail="proxy-only advisory",
+                    package=package,
+                )
+            ]
+
+    gate = EvaluationGate()
+    allowing = _evaluator((_SlowAllow(),), cache=_cache(), gate=gate)
+    blocking = _evaluator((_Block(),), cache=_cache(), gate=gate)
+    first_task = asyncio.create_task(allowing.evaluate_package(_PACKAGE, _CONTEXT))
+    await asyncio.wait_for(first_started.wait(), timeout=1)
+    second_task = asyncio.create_task(blocking.evaluate_package(_PACKAGE, _CONTEXT))
+    try:
+        await asyncio.wait_for(second_started.wait(), timeout=1)
+    finally:
+        release.set()
+        await asyncio.gather(first_task, second_task)
+
+    second = await second_task
+    assert second.action is DecisionAction.BLOCK
+
+
 async def test_invalidating_an_advisory_drops_the_cached_decision() -> None:
     calls = 0
 
