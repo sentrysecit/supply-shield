@@ -308,6 +308,22 @@ async def test_npm_tag_targets_survive_cap_without_hiding_history(
 
 
 @respx.mock
+async def test_blocked_npm_latest_does_not_fall_back_to_unevaluated(
+    npm_client: httpx.AsyncClient,
+) -> None:
+    packument = _many_npm_versions(501)
+    tags = packument["dist-tags"]
+    assert isinstance(tags, dict)
+    tags["latest"] = "2.0.0"
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=packument)
+
+    response = await npm_client.get("/npm/left-pad")
+
+    assert response.status_code == 200
+    assert response.json()["dist-tags"]["latest"] == "500.0.0"
+
+
+@respx.mock
 async def test_npm_latest_has_a_semver_fallback_when_pep440_cannot_parse(
     npm_client: httpx.AsyncClient,
 ) -> None:
