@@ -223,7 +223,7 @@ class OsvClient:
         ready: list[tuple[PackageRef, OsvLookup]] = []
         for index, (package, identifiers) in enumerate(zip(packages, per_version, strict=True)):
             lookup = _lookup_from_ids(package, identifiers, by_id, failed_ids)
-            if index in query_result.failed_local:
+            if index in query_result.failed_local or index in query_result.failed_public:
                 lookup = replace(lookup, query_failed=True)
             ready.append((package, lookup))
         await self._remember(context, ready)
@@ -367,7 +367,8 @@ class OsvClient:
                 try:
                     pages = await self._query_chunk(chunk)
                     for offset, page_ids in enumerate(pages):
-                        identifiers[chunk_indices[offset]] = page_ids
+                        idx = chunk_indices[offset]
+                        identifiers[idx] = list(dict.fromkeys([*identifiers[idx], *page_ids]))
                 except OsvError as error:
                     logger.warning(
                         "osv_local_public_query_failed",
