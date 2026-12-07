@@ -288,7 +288,7 @@ async def test_a_blocked_npm_version_leaves_the_packument(npm_client: httpx.Asyn
 
 
 @respx.mock
-async def test_unevaluated_npm_versions_are_not_advertised(
+async def test_unevaluated_npm_latest_moves_without_hiding_history(
     npm_client: httpx.AsyncClient,
 ) -> None:
     respx.get("https://registry.npmjs.org/left-pad").respond(200, json=_many_npm_versions(501))
@@ -297,7 +297,7 @@ async def test_unevaluated_npm_versions_are_not_advertised(
 
     assert response.status_code == 200
     body = response.json()
-    expected = {f"{number}.0.0" for number in range(1, 501) if number != 2}
+    expected = {f"{number}.0.0" for number in range(1, 502) if number != 2}
     assert set(body["versions"]) == expected
     assert body["dist-tags"]["latest"] == "500.0.0"
 
@@ -454,7 +454,7 @@ async def test_a_blocked_pypi_version_leaves_the_index(pypi_client: httpx.AsyncC
 
 
 @respx.mock
-async def test_unevaluated_pypi_versions_are_not_advertised(
+async def test_unevaluated_pypi_history_remains_installable(
     pypi_client: httpx.AsyncClient,
 ) -> None:
     respx.get("https://pypi.org/simple/demo/").respond(
@@ -468,7 +468,7 @@ async def test_unevaluated_pypi_versions_are_not_advertised(
 
     assert response.status_code == 200
     body = response.json()
-    expected = {f"{number}.0.0" for number in range(1, 501) if number != 2}
+    expected = {f"{number}.0.0" for number in range(1, 502) if number != 2}
     assert set(body["versions"]) == expected
     filenames = {item["filename"] for item in body["files"]}
     assert filenames == {f"demo-{version}-py3-none-any.whl" for version in expected}

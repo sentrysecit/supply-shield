@@ -162,8 +162,7 @@ async def simple_index(
     blocked = blocked_versions(decisions)
     if blocked:
         _log.info("pypi.index.versions_blocked", package=parsed.name, versions=sorted(blocked))
-    unevaluated = frozenset(version for version in names if version not in decisions)
-    visible = without_blocked_releases(parsed, blocked | unevaluated)
+    visible = without_blocked_releases(parsed, blocked)
     headers = {DECISION_HEADER: strictest_action(decisions.values()).value}
     base_url = registry.settings.proxy_base_url
     files_base_url = registry.settings.pypi_files_base_url

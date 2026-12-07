@@ -28,6 +28,7 @@ from supply_shield.proxy.enforcement import (
     blocked_versions,
     decide_versions,
     drop_blocked_npm_versions,
+    newest_version,
     strictest_action,
 )
 from supply_shield.proxy.npm.packument import (
@@ -196,10 +197,22 @@ async def _apply_npm_policy(
             proxy.context,
         ),
     )
-    unevaluated = frozenset(
-        version for version in versions_of(packument) if version not in decisions
-    )
-    drop_blocked_npm_versions(packument, unevaluated)
+    tags = packument.get("dist-tags")
+    if isinstance(tags, dict):
+        latest = tags.get("latest")
+        for tag, version in list(tags.items()):
+            if isinstance(version, str) and version not in decisions:
+                del tags[tag]
+        if isinstance(latest, str) and latest not in decisions:
+            replacement = newest_version(
+                [
+                    version
+                    for version, decision in decisions.items()
+                    if decision.action is not DecisionAction.BLOCK
+                ]
+            )
+            if replacement is not None:
+                tags["latest"] = replacement
     blocked = blocked_versions(decisions)
     if blocked:
         _log.info("npm.packument.versions_blocked", package=package, versions=sorted(blocked))
