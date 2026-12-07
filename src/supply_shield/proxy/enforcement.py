@@ -57,11 +57,6 @@ from supply_shield.proxy.npm.packument import versions_of
 if TYPE_CHECKING:
     from supply_shield.proxy.pypi.models import SimpleProject
 
-# SemVer parsing and comparison for npm version ordering
-# npm uses SemVer (semver.org), not PEP440. Key differences:
-# - Build metadata (+build.1) is ignored for precedence
-# - Prerelease identifiers compared per SemVer rules (numeric vs alphanumeric)
-# - No post-release concept; versions like 1.0.0-post.1 are prereleases
 _SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
@@ -177,9 +172,6 @@ def _is_stable_semver(version: str) -> bool:
     _, pre, _ = parsed
     return not pre
 
-
-if TYPE_CHECKING:
-    from supply_shield.proxy.pypi.models import SimpleProject
 
 if TYPE_CHECKING:
     from supply_shield.proxy.pypi.models import SimpleProject
@@ -495,15 +487,34 @@ def newest_version(versions: Sequence[str]) -> str | None:
     stable = newest_stable_semver(versions)
     if stable is not None:
         return stable
-    parsed: list[tuple[tuple[int, int, int], tuple[str, ...], str]] = []
+    parsed: list[str] = []
     for version in versions:
-        p = _parse_semver(version)
-        if p is not None:
-            parsed.append((p[0], p[1], version))
+        if _parse_semver(version) is not None:
+            parsed.append(version)
     if not parsed:
         return None
-    parsed.sort(key=lambda x: (semver_compare(x[2], "0.0.0"), x[2]))
-    return parsed[-1][2]
+    parsed.sort(key=functools.cmp_to_key(_semver_compare_with_build_tiebreaker))
+    return parsed[-1]
+
+
+def _semver_compare_with_build_tiebreaker(a: str, b: str) -> int:
+    """Compare SemVer versions, preferring no build metadata when equivalent."""
+    cmp = semver_compare(a, b)
+    if cmp != 0:
+        return cmp
+    pa = _parse_semver(a)
+    pb = _parse_semver(b)
+    if pa is None or pb is None:
+        return 0
+    _, _, build_a = pa
+    _, _, build_b = pb
+    has_build_a = len(build_a) > 0
+    has_build_b = len(build_b) > 0
+    if has_build_a and not has_build_b:
+        return 1
+    if not has_build_a and has_build_b:
+        return -1
+    return 0
 
 
 def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]) -> None:
@@ -521,7 +532,7 @@ def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]
     latest = tags.get("latest")
     if isinstance(latest, str) and latest not in versions:
         available_versions = [version for version in versions if isinstance(version, str)]
-        stable_versions = [v for v in available_versions if _is_stable_version(v)]
+        stable_versions = [v for v in available_versions if _is_stable_semver(v)]
         if stable_versions:
             replacement = newest_version(stable_versions)
             if replacement is not None:
@@ -531,11 +542,6 @@ def drop_blocked_npm_versions(packument: dict[str, Any], blocked: frozenset[str]
     for tag, version in list(tags.items()):
         if isinstance(version, str) and version not in versions:
             del tags[tag]
-
-
-def _is_stable_version(version: str) -> bool:
-    """Check if a version string represents a stable (non-prerelease) SemVer."""
-    return _is_stable_semver(version)
 
 
 def parsed_distribution(filename: str) -> tuple[str, str] | None:

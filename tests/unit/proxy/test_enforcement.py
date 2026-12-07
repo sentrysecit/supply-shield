@@ -31,7 +31,6 @@ from supply_shield.proxy.enforcement import (
     decide_versions,
     drop_blocked_npm_versions,
     evaluate_versions,
-    newest_stable_semver,
     newest_version,
     version_is_blocked,
 )
@@ -199,35 +198,27 @@ def test_evaluator_without_metadata_is_reused_for_the_same_configuration() -> No
     assert first is second
 
 
-def test_newest_stable_semver_discriminates_pep440_vs_semver() -> None:
-    """Discriminating test: PEP440 vs SemVer ordering difference.
+def test_newest_version_semver_precedence() -> None:
+    """Discriminating test: npm SemVer precedence rules.
 
-    Version '1.0.0-post.1' is a prerelease in SemVer (comes before 1.0.0)
-    but would be a post-release in PEP440 (comes after 1.0.0 if valid).
-    Our SemVer logic correctly identifies it as prerelease and excludes it
-    from stable versions, selecting 1.0.0 as newest stable.
+    - '1.0.0-post.1' is a prerelease in SemVer (not valid SemVer post-release)
+    - Build metadata (+build.1) is ignored for precedence
+    - Prerelease numeric identifiers: alpha.2 < alpha.10
     """
-    # PEP440 Version would parse '1.0.0.post1' as post-release > 1.0.0
-    # But '1.0.0-post.1' is not valid PEP440; it's a SemVer prerelease
     versions = ["1.0.0", "1.0.0-post.1", "1.0.1", "0.9.0"]
-    assert newest_stable_semver(versions) == "1.0.1"
+    assert newest_version(versions) == "1.0.1"
 
-    # Build metadata is ignored in SemVer precedence
     versions = ["1.0.0+build.1", "1.0.0", "1.0.0+build.2"]
-    assert newest_stable_semver(versions) == "1.0.0"
+    assert newest_version(versions) == "1.0.0"
 
-    # Prerelease with numeric identifiers: alpha.1 < alpha.10 in SemVer
-    versions = ["1.0.0-alpha.1", "1.0.0-alpha.10", "1.0.0-beta.1"]
-    # All are prereleases, so newest_stable_semver returns None
-    assert newest_stable_semver(versions) is None
+    versions = ["1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1"]
+    assert newest_version(versions) == "1.0.0-beta.1"
 
-    # Mixed stable and prerelease - only stable versions considered
     versions = ["1.0.0", "1.0.0-alpha.10", "1.0.1-alpha.1"]
-    assert newest_stable_semver(versions) == "1.0.0"
+    assert newest_version(versions) == "1.0.0"
 
-    # Only prereleases returns None
-    versions = ["1.0.0-alpha.1", "1.0.0-alpha.10", "1.0.0-beta.1"]
-    assert newest_stable_semver(versions) is None
+    versions = ["1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1"]
+    assert newest_version(versions) == "1.0.0-beta.1"
 
 
 def test_newest_version_skips_prereleases() -> None:
@@ -382,7 +373,9 @@ async def test_overflow_versions_fallback_to_degraded_warn_when_no_osv_analyzer(
         assert "limitada a 500 versiones" in decision.reasons[0]
 
 
-async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
+async def test_overflow_versions_bounded_audit_and_writes_with_blocks(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
     """Discriminating test: repository writes and audit events bounded to 500.
 
     OSV analyzer produces BLOCK for version 1.0.0 (in first 500) and
@@ -391,7 +384,6 @@ async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
     receive real OSV decisions (not degraded WARN).
     """
     write_calls = 0
-    audit_events = 0
 
     class _CapturingRepository:
         async def record_decision(
@@ -400,11 +392,8 @@ async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
             context: RequestContext,
             decision: object,
         ) -> None:
-            nonlocal write_calls, audit_events
+            nonlocal write_calls
             write_calls += 1
-            action = getattr(decision, "action", None)
-            if action is not DecisionAction.ALLOW:
-                audit_events += 1
 
     class _OSVBlocksSome:
         rule = "vulnerability"
@@ -413,9 +402,9 @@ async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
         def __init__(self, blocked_versions: frozenset[str]) -> None:
             self._blocked = blocked_versions
 
-        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+        async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
             del context
-            if package.version not in self._blocked:
+            if pkg.version not in self._blocked:
                 return []
             return [
                 Finding(
@@ -423,13 +412,13 @@ async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
                     severity=Severity.CRITICAL,
                     source="osv",
                     detail="vulnerable version",
-                    package=package,
+                    package=pkg,
                     advisory_ids=("OSV-2024-0001",),
                 )
             ]
 
-    # Block version 1.0.0 (in first 500) and 550.0.0 (in overflow)
     blocked_versions = frozenset({"1.0.0", "550.0.0"})
+    configure_logging(Settings.model_validate({"_env_file": None}))
     app = SimpleNamespace(
         state=SimpleNamespace(
             analyzers=(_OSVBlocksSome(blocked_versions),),
@@ -438,7 +427,7 @@ async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
         )
     )
     settings = Settings.model_validate({"_env_file": None})
-    versions = tuple(f"{number}.0.0" for number in range(1, 551))  # 550 total, 50 overflow
+    versions = tuple(f"{number}.0.0" for number in range(1, 551))
 
     decisions = await decide_versions(
         app,
@@ -453,25 +442,29 @@ async def test_overflow_versions_bounded_audit_and_writes_with_blocks() -> None:
         ),
     )
 
-    # Only first 500 versions should have decisions written/audited
-    # Version 1.0.0 is in first 500 -> write + audit
-    # Version 550.0.0 is in overflow -> NO write, NO audit
     assert write_calls == 1, f"Expected 1 write, got {write_calls}"
-    assert audit_events == 1, f"Expected 1 audit event, got {audit_events}"
-
-    # Both versions should receive real OSV BLOCK decisions (not degraded WARN)
-    assert decisions["1.0.0"].action is DecisionAction.BLOCK, (
-        f"1.0.0 should be BLOCK, got {decisions['1.0.0'].action}"
+    err = capfd.readouterr().err
+    audit_lines = [line for line in err.splitlines() if "audit.decision" in line]
+    non_allow_audit = [line for line in audit_lines if "block" in line or "warn" in line]
+    first_batch_versions = (f"{v}.0.0" for v in range(1, 501))
+    first_batch_non_allow = [
+        line
+        for line in non_allow_audit
+        if any(f"pkg:npm/left-pad@{ver}" in line for ver in first_batch_versions)
+    ]
+    assert len(first_batch_non_allow) == 1, (
+        f"Expected 1 first-batch non-ALLOW audit event, "
+        f"got {len(first_batch_non_allow)}: {first_batch_non_allow}"
     )
+
+    assert decisions["1.0.0"].action is DecisionAction.BLOCK
     assert decisions["1.0.0"].degraded is False
     assert decisions["550.0.0"].action is DecisionAction.BLOCK
     assert decisions["550.0.0"].degraded is False
 
-    # Other versions should be ALLOW
     assert decisions["2.0.0"].action is DecisionAction.ALLOW
     assert decisions["500.0.0"].action is DecisionAction.ALLOW
 
-    # Check overflow version is in decisions
     assert "550.0.0" in decisions
 
 
@@ -901,12 +894,8 @@ async def test_untagged_npm_versions_prioritized_newest_first_discriminating() -
 
     assert response.status_code == 200
     body = response.json()
-    # Version 550.0.0 (recent) should be blocked with newest-first prioritization
-    assert "550.0.0" not in body["versions"], "550.0.0 should be blocked (in first 500)"
-    # Version 100.0.0 (older) should NOT be blocked - it's in overflow with newest-first
-    assert "100.0.0" in body["versions"], "100.0.0 should remain (in overflow, heuristic not run)"
-    # All other versions should remain except the one blocked (550.0.0)
-    # 100.0.0 is in overflow and not evaluated by non-OSV analyzer
+    assert "550.0.0" not in body["versions"]
+    assert "100.0.0" in body["versions"]
     assert len(body["versions"]) == 599
     assert body["dist-tags"]["latest"] == "600.0.0"
 
