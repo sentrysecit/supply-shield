@@ -105,9 +105,10 @@ class OsvLookup:
 
 @dataclass(frozen=True, slots=True)
 class _QueryManyResult:
-    """IDs por paquete e índices cuya consulta local adicional falló."""
+    """IDs por paquete e índices cuyas consultas pública y local fallaron."""
 
     identifiers: list[list[str]]
+    failed_public: frozenset[int]
     failed_local: frozenset[int]
 
 
@@ -307,7 +308,7 @@ class OsvClient:
             query_result = await self._query_many([package])
             identifiers = query_result.identifiers[0]
             lookup = await self._fetch_advisories(package, identifiers)
-            if 0 in query_result.failed_local:
+            if 0 in query_result.failed_public or 0 in query_result.failed_local:
                 return replace(lookup, query_failed=True)
             return lookup
         return await self._fetch_advisories(package, identifiers)
@@ -334,38 +335,67 @@ class OsvClient:
     async def _query_many(self, packages: Sequence[PackageRef]) -> _QueryManyResult:
         """Combina avisos públicos y locales sin perder los IDs públicos ya recibidos."""
         identifiers: list[list[str]] = [[] for _ in packages]
+        failed_public: set[int] = set()
         failed_local: set[int] = set()
-        for start in range(0, len(packages), _QUERY_BATCH_LIMIT):
-            chunk = list(packages[start : start + _QUERY_BATCH_LIMIT])
-            pages = await self._query_chunk(chunk)
-            for offset, page_ids in enumerate(pages):
-                identifiers[start + offset] = page_ids
-        local = [
-            (index, package)
-            for index, package in enumerate(packages)
-            if package.ecosystem is Ecosystem.PYPI
-            and _query_version(package.version) != package.version
-        ]
-        for start in range(0, len(local), _QUERY_BATCH_LIMIT):
-            local_chunk = local[start : start + _QUERY_BATCH_LIMIT]
+
+        local_indices: list[int] = []
+        non_local_indices: list[int] = []
+        for index, package in enumerate(packages):
+            is_local = (
+                package.ecosystem is Ecosystem.PYPI
+                and _query_version(package.version) != package.version
+            )
+            if is_local:
+                local_indices.append(index)
+            else:
+                non_local_indices.append(index)
+
+        async def run_non_local() -> None:
+            for start in range(0, len(non_local_indices), _QUERY_BATCH_LIMIT):
+                chunk_indices = non_local_indices[start : start + _QUERY_BATCH_LIMIT]
+                chunk = [packages[i] for i in chunk_indices]
+                pages = await self._query_chunk(chunk)
+                for offset, page_ids in enumerate(pages):
+                    identifiers[chunk_indices[offset]] = page_ids
+
+        async def run_local_public() -> None:
+            if not local_indices:
+                return
+            local_packages = [packages[i] for i in local_indices]
             try:
-                pages = await self._query_chunk(
-                    [package for _, package in local_chunk],
-                    preserve_local=True,
+                pages = await self._query_chunk(local_packages)
+                for offset, page_ids in enumerate(pages):
+                    identifiers[local_indices[offset]] = page_ids
+            except OsvError as error:
+                logger.warning(
+                    "osv_local_public_query_failed",
+                    package=local_packages[0].registry_name,
+                    versions=[p.version for p in local_packages],
+                    reason=str(error),
                 )
+                failed_public.update(local_indices)
+
+        async def run_local_exact() -> None:
+            if not local_indices:
+                return
+            local_packages = [packages[i] for i in local_indices]
+            try:
+                pages = await self._query_chunk(local_packages, preserve_local=True)
+                for offset, page_ids in enumerate(pages):
+                    idx = local_indices[offset]
+                    identifiers[idx] = list(dict.fromkeys([*identifiers[idx], *page_ids]))
             except OsvError as error:
                 logger.warning(
                     "osv_local_query_failed",
-                    package=local_chunk[0][1].registry_name,
-                    versions=[package.version for _, package in local_chunk],
+                    package=local_packages[0].registry_name,
+                    versions=[p.version for p in local_packages],
                     reason=str(error),
                 )
-                failed_local.update(index for index, _ in local_chunk)
-                continue
-            for offset, page_ids in enumerate(pages):
-                index = local_chunk[offset][0]
-                identifiers[index] = list(dict.fromkeys([*identifiers[index], *page_ids]))
-        return _QueryManyResult(identifiers, frozenset(failed_local))
+                failed_local.update(local_indices)
+
+        await asyncio.gather(run_non_local(), run_local_public(), run_local_exact())
+
+        return _QueryManyResult(identifiers, frozenset(failed_public), frozenset(failed_local))
 
     async def _query_chunk(
         self,
