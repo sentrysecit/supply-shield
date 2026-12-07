@@ -370,7 +370,7 @@ async def test_a_failed_cleanup_does_not_leave_a_duplicated_active_exception(
     assert rows[0].status(_NOW.date()) is ExceptionStatus.REVOKED
 
 
-async def test_a_pending_evaluation_across_create_and_revoke_is_served(
+async def test_a_pending_evaluation_across_create_and_revoke_completes_under_the_current_policy(
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
     holder: PolicyHolder,
@@ -397,8 +397,8 @@ async def test_a_pending_evaluation_across_create_and_revoke_is_served(
     detector.release.set()
     decision = await pending
     assert decision.action is DecisionAction.ALLOW
+    assert detector.calls == 2
     assert await cache.get(key) is not None
-    assert detector.calls == 1
 
     evaluator = _evaluator(admin_app, settings, detector)
     after = await evaluator.evaluate_package(LODASH, FRONTEND)

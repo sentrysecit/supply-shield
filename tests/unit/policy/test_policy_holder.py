@@ -81,10 +81,29 @@ def _block_analyzer() -> Analyzer:
     return _Block()
 
 
+def _warn_analyzer() -> Analyzer:
+    class _Warn:
+        rule = "new_package"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            return [
+                Finding(
+                    rule="new_package",
+                    severity=Severity.LOW,
+                    source="test",
+                    detail="published recently",
+                    package=package,
+                )
+            ]
+
+    return _Warn()
+
+
 def _build_evaluator(
     holder: PolicyHolder, analyzers: tuple[Analyzer, ...], cache: MemoryCache
 ) -> PackageEvaluator:
-    """Mirror production build_evaluator: current policy, fingerprint and generation guard."""
+    """Mirror production build_evaluator: current policy, fingerprint and rebuild seam."""
     return PackageEvaluator(
         analyzers,
         holder.current,
@@ -93,6 +112,7 @@ def _build_evaluator(
             revision=holder.fingerprint,
             revision_at_start=holder.revision,
             get_current_revision=lambda: holder.revision,
+            get_current_policy=lambda: holder.current,
         ),
     )
 
@@ -360,8 +380,8 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
     assert await cache.get(key2) is not None
 
 
-async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
-    """In-flight evaluation keeps using the policy snapshot it started with."""
+async def test_a_concurrent_evaluation_completes_under_the_current_policy() -> None:
+    """An in-flight evaluation is retried under the policy active when it finishes."""
     package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
     context = RequestContext(project="test-project")
     cache = MemoryCache.from_settings(Settings(_env_file=None))
@@ -373,13 +393,13 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
     barrier = asyncio.Barrier(2)
 
     async def eval_with_barrier() -> PolicyDecision:
-        evaluator = _build_evaluator(holder, (_allow_analyzer(),), cache)
+        evaluator = _build_evaluator(holder, (_warn_analyzer(),), cache)
         await barrier.wait()
         return await evaluator.evaluate_package(package, context)
 
     async def reload_at_barrier() -> None:
         await barrier.wait()
-        edited = Policy.model_validate({"rules": {"new_package": {"mode": "log"}}})
+        edited = Policy.model_validate({"rules": {"new_package": {"mode": "block"}}})
         holder.replace_base(edited, default_source(Path("other.yaml"), now=NOW))
 
     eval_task = asyncio.create_task(eval_with_barrier())
@@ -393,7 +413,7 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
 
     assert fp_before != fp_after
     assert key_before != key_after
-    assert decision.action == DecisionAction.ALLOW
+    assert decision.action is DecisionAction.BLOCK, f"Stale decision served: {decision.action}"
     assert await cache.get(key_before) is not None
 
     evaluator2 = _build_evaluator(holder, (_allow_analyzer(),), cache)
