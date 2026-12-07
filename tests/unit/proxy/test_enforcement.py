@@ -288,10 +288,14 @@ async def test_a_blocked_npm_version_leaves_the_packument(npm_client: httpx.Asyn
 
 
 @respx.mock
-async def test_unevaluated_npm_latest_moves_without_hiding_history(
+async def test_npm_tag_targets_survive_cap_without_hiding_history(
     npm_client: httpx.AsyncClient,
 ) -> None:
-    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=_many_npm_versions(501))
+    packument = _many_npm_versions(501)
+    tags = packument["dist-tags"]
+    assert isinstance(tags, dict)
+    tags["beta"] = "501.0.0"
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=packument)
 
     response = await npm_client.get("/npm/left-pad")
 
@@ -299,7 +303,22 @@ async def test_unevaluated_npm_latest_moves_without_hiding_history(
     body = response.json()
     expected = {f"{number}.0.0" for number in range(1, 502) if number != 2}
     assert set(body["versions"]) == expected
-    assert body["dist-tags"]["latest"] == "500.0.0"
+    assert body["dist-tags"]["latest"] == "501.0.0"
+    assert body["dist-tags"]["beta"] == "501.0.0"
+
+
+@respx.mock
+async def test_npm_latest_has_a_semver_fallback_when_pep440_cannot_parse(
+    npm_client: httpx.AsyncClient,
+) -> None:
+    respx.get("https://registry.npmjs.org/left-pad").respond(
+        200, json=_many_npm_prerelease_versions(501)
+    )
+
+    response = await npm_client.get("/npm/left-pad")
+
+    assert response.status_code == 200
+    assert response.json()["dist-tags"]["latest"] == "1.0.0-foo-1"
 
 
 @respx.mock
@@ -387,6 +406,22 @@ def _pypi_index() -> dict[str, object]:
         "versions": ["1.0.0", "2.0.0"],
         "files": [file("1.0.0"), file("2.0.0")],
     }
+
+
+def _many_npm_prerelease_versions(count: int) -> dict[str, object]:
+    versions = {
+        f"1.0.0-foo-{number}": {
+            "version": f"1.0.0-foo-{number}",
+            "dist": {
+                "tarball": f"https://registry.npmjs.org/left-pad/-/left-pad-{number}.tgz",
+                "shasum": "ab" * 20,
+            },
+        }
+        for number in range(1, count + 1)
+    }
+    tags = {f"tag{number}": f"1.0.0-foo-{number}" for number in range(1, count)}
+    tags["latest"] = f"1.0.0-foo-{count}"
+    return {"name": "left-pad", "versions": versions, "dist-tags": tags}
 
 
 def _many_pypi_files(count: int) -> dict[str, object]:

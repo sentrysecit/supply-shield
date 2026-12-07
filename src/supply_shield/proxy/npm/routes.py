@@ -186,6 +186,13 @@ async def _apply_npm_policy(
 ) -> str:
     """Quita las versiones bloqueadas y devuelve la acción más estricta de la respuesta."""
     metadata = to_upstream_metadata(packument, package)
+    tags = packument.get("dist-tags")
+    tagged = (
+        [version for version in tags.values() if isinstance(version, str)]
+        if isinstance(tags, dict)
+        else []
+    )
+    prioritized = tuple(dict.fromkeys([*tagged, *versions_of(packument)]))
     decisions = await decide_versions(
         request.app,
         proxy.settings,
@@ -193,24 +200,24 @@ async def _apply_npm_policy(
         EnforcementTarget(
             Ecosystem.NPM,
             package,
-            tuple(versions_of(packument)),
+            prioritized,
             proxy.context,
         ),
     )
-    tags = packument.get("dist-tags")
     if isinstance(tags, dict):
         latest = tags.get("latest")
         for tag, version in list(tags.items()):
             if isinstance(version, str) and version not in decisions:
                 del tags[tag]
         if isinstance(latest, str) and latest not in decisions:
-            replacement = newest_version(
-                [
-                    version
-                    for version, decision in decisions.items()
-                    if decision.action is not DecisionAction.BLOCK
-                ]
-            )
+            allowed = [
+                version
+                for version, decision in decisions.items()
+                if decision.action is not DecisionAction.BLOCK
+            ]
+            replacement = newest_version(allowed)
+            if replacement is None and allowed:
+                replacement = allowed[0]
             if replacement is not None:
                 tags["latest"] = replacement
     blocked = blocked_versions(decisions)
