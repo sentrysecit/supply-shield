@@ -154,15 +154,12 @@ def newest_stable_semver(versions: Sequence[str]) -> str | None:
             stable.append(v)
     if not stable:
         return None
-    # Sort by SemVer precedence (build metadata ignored), then prefer no build metadata
     stable.sort(key=functools.cmp_to_key(semver_compare))
-    # Among equivalent versions (same core version), prefer the one without build metadata
     best = stable[-1]
     best_parsed = _parse_semver(best)
     if best_parsed:
         _, _, best_build = best_parsed
         if best_build:
-            # Look for equivalent version without build metadata
             for v in reversed(stable):
                 parsed = _parse_semver(v)
                 if parsed:
@@ -498,7 +495,6 @@ def newest_version(versions: Sequence[str]) -> str | None:
     stable = newest_stable_semver(versions)
     if stable is not None:
         return stable
-    # Fallback: return newest prerelease (or any valid SemVer) per original behavior
     parsed: list[tuple[tuple[int, int, int], tuple[str, ...], str]] = []
     for version in versions:
         p = _parse_semver(version)
@@ -506,7 +502,6 @@ def newest_version(versions: Sequence[str]) -> str | None:
             parsed.append((p[0], p[1], version))
     if not parsed:
         return None
-    # Sort by core version, then prerelease precedence
     parsed.sort(key=lambda x: (semver_compare(x[2], "0.0.0"), x[2]))
     return parsed[-1][2]
 
