@@ -8,7 +8,7 @@ corregidas.
 import asyncio
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import quote
 from weakref import WeakKeyDictionary
 
@@ -95,11 +95,20 @@ class OsvLookup:
 
     advisories: tuple[OsvAdvisory, ...]
     failed_ids: tuple[str, ...] = ()
+    query_failed: bool = False
 
     @property
     def complete(self) -> bool:
-        """True cuando todos los detalles del lote se descargaron."""
-        return not self.failed_ids
+        """True cuando la consulta y todos los detalles terminaron."""
+        return not self.failed_ids and not self.query_failed
+
+
+@dataclass(frozen=True, slots=True)
+class _QueryManyResult:
+    """IDs por paquete e índices cuya consulta local adicional falló."""
+
+    identifiers: list[list[str]]
+    failed_local: frozenset[int]
 
 
 class OsvClient:
@@ -197,7 +206,8 @@ class OsvClient:
 
     async def _warm_versions(self, packages: list[PackageRef], context: RequestContext) -> None:
         try:
-            per_version = await self._query_many(packages)
+            query_result = await self._query_many(packages)
+            per_version = query_result.identifiers
             unique = list(dict.fromkeys(advisory_id for ids in per_version for advisory_id in ids))
             documents, failed = await self._download_documents(unique)
         except OsvError as error:
@@ -210,8 +220,11 @@ class OsvClient:
         }
         failed_ids = {advisory_id for advisory_id in failed if advisory_id is not None}
         ready: list[tuple[PackageRef, OsvLookup]] = []
-        for package, identifiers in zip(packages, per_version, strict=True):
-            ready.append((package, _lookup_from_ids(package, identifiers, by_id, failed_ids)))
+        for index, (package, identifiers) in enumerate(zip(packages, per_version, strict=True)):
+            lookup = _lookup_from_ids(package, identifiers, by_id, failed_ids)
+            if index in query_result.failed_local:
+                lookup = replace(lookup, query_failed=True)
+            ready.append((package, lookup))
         await self._remember(context, ready)
 
     async def _unseen(
@@ -291,7 +304,12 @@ class OsvClient:
         if omit_version:
             identifiers = await self._query_ids(package, omit_version=True)
         else:
-            identifiers = (await self._query_many([package]))[0]
+            query_result = await self._query_many([package])
+            identifiers = query_result.identifiers[0]
+            lookup = await self._fetch_advisories(package, identifiers)
+            if 0 in query_result.failed_local:
+                return replace(lookup, query_failed=True)
+            return lookup
         return await self._fetch_advisories(package, identifiers)
 
     async def _query_ids(self, package: PackageRef, *, omit_version: bool) -> list[str]:
@@ -313,8 +331,10 @@ class OsvClient:
             seen.add(token)
         raise OsvError("OSV querybatch pagination did not finish")
 
-    async def _query_many(self, packages: Sequence[PackageRef]) -> list[list[str]]:
+    async def _query_many(self, packages: Sequence[PackageRef]) -> _QueryManyResult:
+        """Combina avisos públicos y locales sin perder los IDs públicos ya recibidos."""
         identifiers: list[list[str]] = [[] for _ in packages]
+        failed_local: set[int] = set()
         for start in range(0, len(packages), _QUERY_BATCH_LIMIT):
             chunk = list(packages[start : start + _QUERY_BATCH_LIMIT])
             pages = await self._query_chunk(chunk)
@@ -328,14 +348,24 @@ class OsvClient:
         ]
         for start in range(0, len(local), _QUERY_BATCH_LIMIT):
             local_chunk = local[start : start + _QUERY_BATCH_LIMIT]
-            pages = await self._query_chunk(
-                [package for _, package in local_chunk],
-                preserve_local=True,
-            )
+            try:
+                pages = await self._query_chunk(
+                    [package for _, package in local_chunk],
+                    preserve_local=True,
+                )
+            except OsvError as error:
+                logger.warning(
+                    "osv_local_query_failed",
+                    package=local_chunk[0][1].registry_name,
+                    versions=[package.version for _, package in local_chunk],
+                    reason=str(error),
+                )
+                failed_local.update(index for index, _ in local_chunk)
+                continue
             for offset, page_ids in enumerate(pages):
                 index = local_chunk[offset][0]
                 identifiers[index] = list(dict.fromkeys([*identifiers[index], *page_ids]))
-        return identifiers
+        return _QueryManyResult(identifiers, frozenset(failed_local))
 
     async def _query_chunk(
         self,
