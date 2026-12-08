@@ -282,7 +282,8 @@ async def test_the_lab_token_is_printed_masked_and_never_leaks(tmp_path: Path) -
     transcript = _transcript(tmp_path)
     assert demo.DEFAULT_LAB_TOKEN not in transcript
     assert "Bearer " not in transcript
-    assert demo.mask_token(demo.DEFAULT_LAB_TOKEN) in transcript
+    assert "token: ***" in transcript
+    assert "token: ss_***" not in transcript
 
 
 async def test_a_response_that_echoes_the_token_fails_the_run_without_writing(

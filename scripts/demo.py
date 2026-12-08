@@ -54,7 +54,6 @@ DEFAULT_PROXY_URL: Final = "http://127.0.0.1:8000"
 DEFAULT_LAB_TOKEN: Final = "ss_e2e_local_token"  # noqa: S105
 TOKEN_ENV_VAR: Final = "SUPPLY_SHIELD_E2E_TOKEN"  # noqa: S105
 INSTALL_TIMEOUT_SECONDS: Final = 120
-MASKED_TOKEN_CHARS: Final = 3
 ALLOWED_PROXY_HOSTS: Final = frozenset({"127.0.0.1", "localhost"})
 DECISION_HEADER: Final = "X-Supply-Shield-Decision"
 SECRET_PATTERNS: Final = ("Bearer ",)
@@ -290,13 +289,6 @@ class Recorder:
             for moment, line in self._records
         )
         (output_dir / "transcript.jsonl").write_text(payload, encoding="utf-8")
-
-
-def mask_token(token: str) -> str:
-    """Muestra el principio del token y oculta el resto en la transcripcion."""
-    if len(token) <= MASKED_TOKEN_CHARS:
-        return "***"
-    return f"{token[:MASKED_TOKEN_CHARS]}***"
 
 
 def _is_loopback(url: str) -> bool:
@@ -662,7 +654,7 @@ async def run_demo(options: DemoOptions) -> int:
     recorder = Recorder()
     demo = Demo(options, recorder)
     recorder.emit("Supply-Shield - demo final (T-1)")
-    recorder.emit(f"proxy: {options.proxy_url} - token: {mask_token(options.lab_token)}")
+    recorder.emit(f"proxy: {options.proxy_url} - token: ***")
     recorder.emit(f"salida: {options.output_dir}/transcript.txt y transcript.jsonl")
     try:
         code = await demo.run()
