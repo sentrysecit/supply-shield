@@ -101,6 +101,7 @@ class _Dual:
     """Detector controlable: su hallazgo aparece solo cuando la prueba lo exige."""
 
     rule = "cooldown"
+    decision_cacheable = True
 
     def __init__(self) -> None:
         self.finds = False
@@ -398,7 +399,7 @@ async def test_a_pending_evaluation_across_create_and_revoke_completes_under_the
     decision = await pending
     assert decision.action is DecisionAction.ALLOW
     assert detector.calls == 2
-    assert await cache.get(key) is not None
+    assert await cache.get(key) is None
 
     evaluator = _evaluator(admin_app, settings, detector)
     after = await evaluator.evaluate_package(LODASH, FRONTEND)

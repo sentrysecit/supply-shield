@@ -125,6 +125,7 @@ def build_evaluator(
     decision_cache = _decision_cache(state)
     cache_key = (
         revision,
+        revision_at_start,
         float(timeout),
         settings.projects_file,
         tuple(id(analyzer) for analyzer in raw) if isinstance(raw, tuple | list) else (),

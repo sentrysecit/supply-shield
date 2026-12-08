@@ -56,6 +56,7 @@ def _holder(policy: Policy | None = None) -> PolicyHolder:
 def _allow_analyzer() -> Analyzer:
     class _Allow:
         rule = "test_allow"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             return []
@@ -66,6 +67,7 @@ def _allow_analyzer() -> Analyzer:
 def _block_analyzer() -> Analyzer:
     class _Block:
         rule = "test_block"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             return [
@@ -84,6 +86,7 @@ def _block_analyzer() -> Analyzer:
 def _warn_analyzer() -> Analyzer:
     class _Warn:
         rule = "new_package"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             del context
@@ -414,7 +417,7 @@ async def test_a_concurrent_evaluation_completes_under_the_current_policy() -> N
     assert fp_before != fp_after
     assert key_before != key_after
     assert decision.action is DecisionAction.BLOCK, f"Stale decision served: {decision.action}"
-    assert await cache.get(key_before) is not None
+    assert await cache.get(key_before) is None
 
     evaluator2 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     await evaluator2.evaluate_package(package, context)
