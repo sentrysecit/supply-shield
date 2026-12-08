@@ -288,6 +288,7 @@ async def test_the_lab_token_is_printed_masked_and_never_leaks(tmp_path: Path) -
 
 async def test_a_response_that_echoes_the_token_fails_the_run_without_writing(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     routes = _routes()
     routes[("GET", "/npm/lodahs/-/lodahs-1.0.0.tgz")] = _reply(
@@ -300,6 +301,10 @@ async def test_a_response_that_echoes_the_token_fails_the_run_without_writing(
     assert code == 1
     assert not (tmp_path / ".demo" / "transcript.txt").exists()
     assert not (tmp_path / ".demo" / "transcript.jsonl").exists()
+    error = capsys.readouterr().err
+    assert "la transcripcion filtraria el token" in error
+    assert "la linea" not in error
+    assert demo.DEFAULT_LAB_TOKEN not in error
 
 
 async def test_require_tools_fails_when_a_manager_is_missing(tmp_path: Path) -> None:

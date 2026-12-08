@@ -663,8 +663,7 @@ async def run_demo(options: DemoOptions) -> int:
     secret_line = recorder.secret_position(options.lab_token)
     if secret_line is not None:
         print(
-            f"demo: la linea {secret_line} de la transcripcion filtraria el token del "
-            "laboratorio; no se escribe nada",
+            "demo: la transcripcion filtraria el token del laboratorio; no se escribe nada",
             file=sys.stderr,
         )
         return EXIT_MISMATCH
