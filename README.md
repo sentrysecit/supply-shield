@@ -48,9 +48,10 @@ Con `make`, los pasos 2 y 3 son `make install` y el paso 5 es `make run`.
 | `make test`             | `uv run pytest -m "not integration"`                                          | Pruebas unitarias                                        |
 | `make test-integration` | `uv run pytest -m integration`                                                | Pruebas de integración                                   |
 | `make cov`              | `uv run pytest -m "not integration" --cov --cov-report=term-missing --cov-report=xml` | Pruebas unitarias con cobertura (mínimo 80 %)  |
-| `make security`         | `uv run bandit -c pyproject.toml -r src` y los dos comandos de auditoría (\*) | Análisis estático de seguridad y auditoría de dependencias |
+| `make security`         | `uv run bandit -c pyproject.toml -r src bench` y los dos comandos de auditoría (\*) | Análisis estático de seguridad y auditoría de dependencias |
 | `make check`            | `lint`, `typecheck`, `security` y `cov`, en ese orden                         | Todo lo que valida la CI                                 |
 | `make eval-typosquatting` | `uv run python eval/typosquatting/evaluate.py`                              | Mide el detector de typosquatting y reescribe `docs/results/typosquatting/` |
+| `make bench`            | `uv run python bench/run.py`                                                  | Mide la latencia del proxy frente a ir directo al registro y reescribe `docs/results/latencia.md` (ver [bench/README.md](bench/README.md)) |
 | `make up`               | `docker compose up -d --build`                                                | Construye la imagen, aplica las migraciones y levanta los servicios |
 | `make down`             | `docker compose down`                                                         | Detiene los servicios                                    |
 | `make clean`            | —                                                                             | Borra cachés y artefactos generados                      |
@@ -145,6 +146,7 @@ supply-shield/
 │   └── integration/     # pruebas con marker "integration"
 ├── scripts/             # utilidades: fetch_popular.py, create_admin_token.py y create_project_token.py
 ├── eval/typosquatting/  # medición del detector de typosquatting: dataset etiquetado y scripts
+├── bench/               # bench de latencia con Locust: proxy frente a registro directo (make bench)
 ├── migrations/          # migraciones de Alembic
 ├── data/
 │   ├── popular/         # top 5 000 de npm y PyPI para typosquatting
@@ -178,6 +180,7 @@ Toda la configuración se lee de variables de entorno con prefijo `SUPPLY_SHIELD
 - [docs/admin-api.md](docs/admin-api.md): API de administración (token, excepciones, tokens de proyecto, recarga de la política, decisiones y SBOMs).
 - [docs/typosquatting.md](docs/typosquatting.md): técnicas, puntaje y lista de permitidos del detector de typosquatting.
 - [docs/pypi.md](docs/pypi.md): espejo de PyPI: rutas, configuración de `pip`/`uv` y límites.
+- [bench/README.md](bench/README.md): cómo correr el bench de latencia y leer `docs/results/latencia.md`.
 - [docs/results/typosquatting.md](docs/results/typosquatting.md): medición del detector de typosquatting con ataques reales (precisión, recall, falsos positivos y umbral).
 - [docs/adr/](docs/adr/): registros de decisiones de arquitectura (ADR).
 - [SECURITY.md](SECURITY.md): cómo reportar vulnerabilidades.
@@ -200,6 +203,7 @@ Un ADR es un Markdown corto que guarda **por qué** se tomó una decisión de di
 | [0012](docs/adr/0012-typosquatting-threshold-measured.md) | El typosquatting sigue bloqueando desde 0,85: medido con 503 typosquats reales de OpenSSF y ~41 000 paquetes legítimos, el F1 es plano entre 0,83 y 0,95, y 0,85 es el que más ataques bloquea dentro de ese rango. |
 | [0015](docs/adr/0015-pypi-simple-proxy.md) | El espejo de PyPI vive bajo `/pypi/`, sirve el índice simple (PEP 503/691) con PEP 658 y *yanked*, reescribe las URLs a `/pypi/packages/sha256/<hash>/…` conservando `#sha256=`, y verifica SHA-256 al reenviar. Exige token de proyecto; el bloqueo llega con D1-3. |
 | [0016](docs/adr/0016-request-ids-metrics-and-audit-log.md) | Cada petición lleva un id, `/metrics` expone latencia y decisiones, y cada decisión deja un log de auditoría sin tokens. |
+| [0018](docs/adr/0018-latency-benchmark-locust-real-registries.md) | La latencia se mide con Locust contra los registros reales y el stack de compose. Los fallos van en otra fila, la caché fría solo cuenta la primera instalación de cada usuario y el informe declara la resolución de Locust. |
 
 ## Licencia
 

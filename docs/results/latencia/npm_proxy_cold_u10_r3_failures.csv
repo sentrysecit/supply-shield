@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:npm:failed,InstallFailedError('@types/node@26.6.6: @types/node@26.6.6'),1,2026-12-07T20:26:52Z,2026-12-07T20:26:52Z

@@ -1,0 +1,5 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:npm:failed,InstallFailedError('express@5.3.0: HTTP 502 con 32 bytes en npm:artifact'),25,2026-12-07T19:53:12Z,2026-12-07T19:54:16Z
+INSTALL,install:npm:failed,InstallFailedError('express@5.3.0: HTTP 502 con 32 bytes en npm:metadata'),1,2026-12-07T19:54:12Z,2026-12-07T19:54:12Z
+GET,npm:metadata,HTTPError('502 Server Error: Bad Gateway for url: npm:metadata'),1,2026-12-07T19:54:12Z,2026-12-07T19:54:12Z
+GET,npm:artifact,HTTPError('502 Server Error: Bad Gateway for url: npm:artifact'),25,2026-12-07T19:53:12Z,2026-12-07T19:54:16Z

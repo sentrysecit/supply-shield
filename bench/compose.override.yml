@@ -1,0 +1,18 @@
+# Solo para `make bench` (D1-5, RF-10): sube el rate limit de D1-4 para que un 429 no
+# contamine la medición. Se aplica recreando el contenedor (docker compose up
+# --force-recreate), no con `restart`, que no relee la configuración (H3).
+#
+# La caché en memoria de fábrica (1024 entradas) no cabe una pasada del lockfile: el proxy
+# guarda una decisión por cada versión de un packument y react o @types/node tienen miles,
+# así que el LRU se vacía y la caché caliente nunca se calienta. Se sube solo para el bench
+# y queda documentado en docs/results/latencia.md.
+#
+# El límite por petición de D1-4 (60 s) corta el packument o el tarball de react en frío:
+# el proxy evalúa sus ~2800 versiones contra OSV antes de responder. Se sube a 300 s, lo
+# que espera npm (fetch-timeout), para que la comprobación inicial del bench pueda pasar.
+services:
+  app:
+    environment:
+      SUPPLY_SHIELD_RATE_LIMIT_PER_MINUTE: "1000000"
+      SUPPLY_SHIELD_CACHE_MAX_ENTRIES: "200000"
+      SUPPLY_SHIELD_REQUEST_TIMEOUT_SECONDS: "300"
