@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 from pathlib import Path
 
 import pytest
+from PIL import ImageFont
 
 import render_demo_video as m
 from render_demo_video import (
@@ -18,7 +20,6 @@ from render_demo_video import (
     LINGER_SECONDS,
     MAX_GAP_SECONDS,
     MIN_LINE_SECONDS,
-    SummaryDict,
     STEP_COLOR,
     STEP_FONT_SIZE,
     SUMMARY_LABEL_COLOR,
@@ -26,6 +27,7 @@ from render_demo_video import (
     SUMMARY_VALUE_COLOR,
     TEXT_COLOR,
     TITLE_COLOR,
+    SummaryDict,
     SummaryScene,
     TerminalReplay,
     TranscriptLine,
@@ -126,7 +128,7 @@ class TestSceneBuilding:
 
     def test_no_opening_scene(self) -> None:
         lines = [TranscriptLine(0.0, "x")]
-        summary = {
+        summary: SummaryDict = {
             "allowed": 0,
             "blocked": 0,
             "rules": {},
@@ -143,7 +145,7 @@ class TestSceneBuilding:
 
     def test_terminal_scene_duration_based_on_last_line(self) -> None:
         lines = [TranscriptLine(10.0, "last")]
-        summary = {
+        summary: SummaryDict = {
             "allowed": 0,
             "blocked": 0,
             "rules": {},
@@ -159,7 +161,7 @@ class TestSceneBuilding:
 
     def test_summary_scene_duration(self) -> None:
         lines = [TranscriptLine(0.0, "x")]
-        summary = {
+        summary: SummaryDict = {
             "allowed": 0,
             "blocked": 0,
             "rules": {},
@@ -175,7 +177,7 @@ class TestSceneBuilding:
 
     def test_scenes_are_sequential(self) -> None:
         lines = [TranscriptLine(5.0, "x")]
-        summary = {
+        summary: SummaryDict = {
             "allowed": 0,
             "blocked": 0,
             "rules": {},
@@ -220,7 +222,7 @@ class TestSummaryScene:
     """Pruebas de la escena de resumen."""
 
     def test_frame_bytes_returns_bytes(self) -> None:
-        summary = {
+        summary: SummaryDict = {
             "allowed": 3,
             "blocked": 5,
             "rules": {"typosquatting": 2, "vulnerability": 2, "cooldown": 1},
@@ -236,10 +238,7 @@ class TestSummaryScene:
         assert len(frame) == 1280 * 720 * 3
 
     def test_summary_uses_ascii_version_spec_label(self) -> None:
-        # Verify the SummaryScene uses ASCII "Version spec" not "Versión spec"
-        # This is tested by checking the rendered frame doesn't contain garbled text
-        # The fix ensures the label is "Version spec" (ASCII) not "Versión spec"
-        summary = {
+        summary: SummaryDict = {
             "allowed": 0,
             "blocked": 0,
             "rules": {},
@@ -250,11 +249,8 @@ class TestSummaryScene:
             "component_lines": [],
         }
         scene = SummaryScene(summary)
-        # The frame should render without encoding issues
         frame = scene.frame_bytes()
         assert isinstance(frame, bytes)
-        # Just verify it renders - the key fix is in the source code
-        # "Version spec" uses only ASCII characters
 
 
 class TestColorContrast:
@@ -298,7 +294,9 @@ class TestStepHierarchy:
     def test_step_font_larger_than_body(self) -> None:
         terminal = TerminalReplay()
         assert STEP_FONT_SIZE > FONT_SIZE
+        assert isinstance(terminal._step_font, ImageFont.FreeTypeFont)
         assert terminal._step_font.size == STEP_FONT_SIZE
+        assert isinstance(terminal._font, ImageFont.FreeTypeFont)
         assert terminal._font.size == FONT_SIZE
 
     def test_step_color_distinct_from_body(self) -> None:
@@ -372,10 +370,8 @@ class TestFirstFrameContent:
         p = tmp_path / "test.jsonl"
         p.write_text(content)
         lines = parse_transcript(p)
-        # La primera línea debe ser STEP 0 (metadatos iniciales omitidos)
         assert lines[0].text == "STEP 0 - Laboratorio local aislado"
         assert lines[0].is_step
-        # Tiempo renormalizado a 0
         assert lines[0].shown_at == 0.0
         scenes = build_scenes(
             lines,
@@ -394,7 +390,7 @@ class TestFirstFrameContent:
         assert scenes[0].start_frame == 0
 
     def test_summary_uses_ascii_version_spec(self) -> None:
-        summary = {
+        summary: SummaryDict = {
             "allowed": 0,
             "blocked": 0,
             "rules": {},
@@ -407,10 +403,6 @@ class TestFirstFrameContent:
         scene = SummaryScene(summary)
         frame = scene.frame_bytes()
         assert isinstance(frame, bytes)
-        # El fix usa "Version spec" (ASCII) no "Versión spec"
-        # Se verifica que el código fuente no contenga el carácter ó
-        import render_demo_video as m
-        import inspect
         source = inspect.getsource(m.SummaryScene.frame_bytes)
         assert "Version spec" in source
         assert "Versión spec" not in source

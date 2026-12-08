@@ -22,6 +22,7 @@ import re
 import sys
 from bisect import bisect_right
 from collections.abc import Generator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -179,22 +180,23 @@ def parse_transcript(path: Path) -> list[TranscriptLine]:
                 rule=rule,
             )
         )
-    # Empezar desde la primera línea STEP (omitir metadatos iniciales)
-    first_step_idx = next((i for i, l in enumerate(raw_lines) if l.is_step), 0)
+    first_step_idx = next(
+        (index for index, line in enumerate(raw_lines) if line.is_step),
+        0,
+    )
     lines = raw_lines[first_step_idx:]
-    # Renormalizar tiempos para que la primera línea empiece en 0
     if lines:
         base = lines[0].shown_at
         lines = [
             TranscriptLine(
-                shown_at=l.shown_at - base,
-                text=l.text,
-                is_step=l.is_step,
-                is_allowed=l.is_allowed,
-                is_blocked=l.is_blocked,
-                rule=l.rule,
+                shown_at=line.shown_at - base,
+                text=line.text,
+                is_step=line.is_step,
+                is_allowed=line.is_allowed,
+                is_blocked=line.is_blocked,
+                rule=line.rule,
             )
-            for l in lines
+            for line in lines
         ]
     return lines
 
@@ -214,10 +216,8 @@ def extract_summary_data(lines: list[TranscriptLine]) -> SummaryDict:
     component_lines: list[str] = []
     for line in lines:
         if line.text.strip().startswith("components:"):
-            try:
+            with suppress(IndexError, ValueError):
                 sbom_components = int(line.text.split(":")[1].strip())
-            except (IndexError, ValueError):
-                pass
         elif line.text.strip().startswith("bomFormat:"):
             sbom_format = line.text.split(":", 1)[1].strip()
         elif line.text.strip().startswith("specVersion:"):
