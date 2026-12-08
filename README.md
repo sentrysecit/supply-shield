@@ -154,12 +154,15 @@ supply-shield/
 ├── config/            # projects.yaml (tokens) y policy.yaml (política de bloqueo)
 ├── docs/
 │   ├── architecture.md  # diagrama de alto nivel
+│   ├── clientes.md      # guía de clientes (npm, pnpm, yarn, pip, uv, poetry) y uso en CI
 │   ├── policy.md        # política de bloqueo por defecto y cómo ajustarla
 │   ├── admin-api.md     # API de administración: excepciones, tokens, recarga, decisiones y SBOMs
 │   ├── typosquatting.md # cómo funciona el detector de typosquatting
 │   ├── pypi.md          # espejo de PyPI: rutas, configuración de clientes y límites
 │   ├── results/         # resultados medidos (typosquatting.md: precisión, recall y umbral)
 │   └── adr/             # registros de decisiones de arquitectura
+├── examples/
+│   └── github-actions.yml # workflow de ejemplo con el proxy y supply-shield scan
 ├── .github/             # CI, CodeQL, Dependabot, plantillas y refresco semanal de data/popular
 ├── Dockerfile
 ├── docker-compose.yml
@@ -175,6 +178,7 @@ Toda la configuración se lee de variables de entorno con prefijo `SUPPLY_SHIELD
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): flujo de trabajo, convenciones de commits y Definition of Done.
 - [docs/architecture.md](docs/architecture.md): arquitectura de alto nivel.
+- [docs/clientes.md](docs/clientes.md): guía para configurar `npm`, `pnpm`, `yarn`, `pip`, `uv` y `poetry` contra el proxy y correr `supply-shield scan` en CI (ver también [examples/github-actions.yml](examples/github-actions.yml)).
 - [docs/policy.md](docs/policy.md): política de bloqueo, valores por defecto y excepciones.
 - [docs/observability.md](docs/observability.md): id de petición, `/metrics` y el log de auditoría.
 - [docs/admin-api.md](docs/admin-api.md): API de administración (token, excepciones, tokens de proyecto, recarga de la política, decisiones y SBOMs).
@@ -208,4 +212,3 @@ Un ADR es un Markdown corto que guarda **por qué** se tomó una decisión de di
 ## Licencia
 
 [MIT](LICENSE)
-  

@@ -139,6 +139,33 @@ async def test_install_scripts_allows_npm_without_scripts() -> None:
     assert findings == []
 
 
+async def test_install_scripts_evaluates_npm_per_version_when_latest_has_script() -> None:
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0.0", published_at=published, scripts={}),
+        PackageRelease(
+            version="2.0.0",
+            published_at=published,
+            scripts={"install": "hasInstallScript"},
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "mixed-pkg",
+        "2.0.0",
+        published,
+        versions=versions,
+        scripts={"install": "hasInstallScript"},
+    )
+    analyzer = InstallScriptsAnalyzer(_SETTINGS, metadata)
+
+    safe_findings = await _run(analyzer, PackageRef.of(Ecosystem.NPM, "mixed-pkg", "1.0.0"))
+    risky_findings = await _run(analyzer, PackageRef.of(Ecosystem.NPM, "mixed-pkg", "2.0.0"))
+
+    assert safe_findings == []
+    assert _finding_rules(risky_findings) == ["install_scripts"]
+
+
 async def test_install_scripts_flags_pypi_install_logic() -> None:
     metadata = _metadata(
         Ecosystem.PYPI,

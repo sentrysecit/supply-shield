@@ -1,0 +1,99 @@
+# Stack aislado de pruebas E2E con paquetes cebo (D2-3 / SEC-03).
+# Levanta Supply-Shield junto a Verdaccio (npm local, sin uplinks),
+# pypiserver (PyPI local, sin fallback) y un mock local de OSV.
+# Nunca contacta ni publica nada en registry.npmjs.org ni en pypi.org.
+
+services:
+  verdaccio:
+    image: verdaccio/verdaccio:5.32.2
+    # El proxy solo admite los puertos 80 y 443 hacia el upstream (ADR 0017).
+    environment:
+      VERDACCIO_PORT: "80"
+    ports:
+      - "127.0.0.1:4873:80"
+    volumes:
+      - ./tests/e2e/env/verdaccio/config.yaml:/verdaccio/conf/config.yaml:ro
+      - verdaccio_storage:/verdaccio/storage
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:80/-/ping').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  pypiserver:
+    image: pypiserver/pypiserver:v2.3.2
+    command:
+      - "run"
+      - "-p"
+      - "80"
+      - "--disable-fallback"
+      - "--hash-algo"
+      - "sha256"
+      - "-P"
+      - "."
+      - "-a"
+      - "."
+      - "/data/packages"
+    ports:
+      - "127.0.0.1:8081:80"
+    volumes:
+      - pypi_packages:/data/packages
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:80/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  mock-osv:
+    image: python:3.13-slim
+    command: ["python", "/app/mock_osv.py"]
+    volumes:
+      - ./tests/e2e/env/mock_osv.py:/app/mock_osv.py:ro
+    ports:
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  proxy:
+    build: .
+    image: supply-shield:e2e
+    environment:
+      SUPPLY_SHIELD_ENVIRONMENT: development
+      SUPPLY_SHIELD_LOG_LEVEL: INFO
+      SUPPLY_SHIELD_PROXY_BASE_URL: http://127.0.0.1:8000
+      SUPPLY_SHIELD_NPM_REGISTRY_URL: http://verdaccio
+      SUPPLY_SHIELD_PYPI_REGISTRY_URL: http://pypiserver
+      SUPPLY_SHIELD_PYPI_FILES_BASE_URL: http://pypiserver
+      SUPPLY_SHIELD_UPSTREAM_HOSTS: '["verdaccio","pypiserver"]'
+      SUPPLY_SHIELD_OSV_BASE_URL: http://mock-osv:8090
+      SUPPLY_SHIELD_PROJECTS_FILE: /app/e2e-config/projects.e2e.yaml
+      SUPPLY_SHIELD_POLICY_FILE: /app/e2e-config/policy.e2e.yaml
+      SUPPLY_SHIELD_HEURISTICS_COOLDOWN_DAYS: "30"
+    volumes:
+      - ./tests/e2e/env/projects.e2e.yaml:/app/e2e-config/projects.e2e.yaml:ro
+      - ./tests/e2e/env/policy.e2e.yaml:/app/e2e-config/policy.e2e.yaml:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      verdaccio:
+        condition: service_healthy
+      pypiserver:
+        condition: service_healthy
+      mock-osv:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+volumes:
+  verdaccio_storage:
+  pypi_packages:

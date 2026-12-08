@@ -1,0 +1,50 @@
+# Política de bloqueo para el entorno E2E de ataque controlado (D2-3).
+# Activa todas las reglas de bloqueo, incluida install_scripts, para comprobar
+# que cada regla tiene al menos un caso bloqueado y un caso permitido.
+version: 1
+
+default_rule:
+  mode: warn
+  severity_threshold: low
+  unknown: warn
+  on_failure: warn
+
+rules:
+  vulnerability:
+    mode: block
+    severity_threshold: critical
+    unknown: warn
+    on_failure: warn
+  known_malware:
+    mode: block
+    severity_threshold: low
+    unknown: block
+    on_failure: block
+  typosquatting:
+    mode: block
+    severity_threshold: high
+    unknown: warn
+    on_failure: warn
+  dependency_confusion:
+    mode: block
+    severity_threshold: low
+    unknown: block
+    on_failure: block
+  cooldown:
+    mode: block
+    severity_threshold: low
+    unknown: block
+    on_failure: warn
+  install_scripts:
+    mode: block
+    severity_threshold: low
+    unknown: warn
+    on_failure: warn
+  new_package:
+    mode: warn
+    severity_threshold: low
+    unknown: warn
+    on_failure: warn
+
+projects: {}
+exceptions: []

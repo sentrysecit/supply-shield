@@ -14,12 +14,29 @@ permissions:
 
 jobs:
   e2e:
-    name: E2E
+    name: E2E (controlled attack)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
-      - run: uv sync --locked
-      - run: uv run pytest tests/e2e -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install pnpm
+        run: npm install -g pnpm@10
+      - name: Sync Python environment
+        run: uv sync --locked
+      - name: Start isolated E2E stack (Supply-Shield, Verdaccio, pypiserver, mock OSV)
+        run: docker compose -f docker-compose.e2e.yml up -d --build --wait
+      - name: Seed local bait packages
+        run: uv run python tests/e2e/env/seed_baits.py
+      - name: Run E2E tests (npm, pnpm, pip, uv)
+        run: uv run pytest tests/e2e -v
+      - name: Collect container logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.e2e.yml logs --no-color
+      - name: Tear down E2E stack
+        if: always()
+        run: docker compose -f docker-compose.e2e.yml down -v
