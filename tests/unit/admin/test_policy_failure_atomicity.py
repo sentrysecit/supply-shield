@@ -166,6 +166,7 @@ def _key(
         f":m{settings.typosquatting_medium_threshold}"
         f":h{settings.typosquatting_high_threshold}"
         f":c{settings.typosquatting_critical_threshold}"
+        f":g{holder.revision}"
     )
     return decision_cache_key(package, FRONTEND.project, revision=revision)
 

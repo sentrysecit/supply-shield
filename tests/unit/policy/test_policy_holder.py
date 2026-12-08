@@ -10,6 +10,7 @@ import pytest
 
 from supply_shield.cache import MemoryCache
 from supply_shield.cache.keys import decision_cache_key
+from supply_shield.cache.redis import CacheInvalidationError
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, PackageRef, RequestContext, Severity
 from supply_shield.core.analyzer import Analyzer
@@ -56,6 +57,7 @@ def _holder(policy: Policy | None = None) -> PolicyHolder:
 def _allow_analyzer() -> Analyzer:
     class _Allow:
         rule = "test_allow"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             return []
@@ -66,6 +68,7 @@ def _allow_analyzer() -> Analyzer:
 def _block_analyzer() -> Analyzer:
     class _Block:
         rule = "test_block"
+        decision_cacheable = True
 
         async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
             return [
@@ -88,7 +91,12 @@ def _build_evaluator(
     return PackageEvaluator(
         analyzers,
         holder.current,
-        EvaluationRequest(cache=cache, revision=holder.fingerprint),
+        EvaluationRequest(
+            cache=cache,
+            revision=holder.fingerprint,
+            revision_at_start=holder.revision,
+            get_current_revision=lambda: holder.revision,
+        ),
     )
 
 
@@ -333,7 +341,7 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
 
     holder = _holder()
     fp1 = holder.fingerprint
-    key1 = decision_cache_key(package, context.project, revision=fp1)
+    key1 = decision_cache_key(package, context.project, revision=f"{fp1}:g{holder.revision}")
 
     evaluator1 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     decision1 = await evaluator1.evaluate_package(package, context)
@@ -344,7 +352,7 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
 
     holder.put_exception(uuid4(), _api_exception("CVE-BLOCK"))
     fp2 = holder.fingerprint
-    key2 = decision_cache_key(package, context.project, revision=fp2)
+    key2 = decision_cache_key(package, context.project, revision=f"{fp2}:g{holder.revision}")
     assert fp1 != fp2
     assert key1 != key2
 
@@ -355,15 +363,19 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
     assert await cache.get(key2) is not None
 
 
-async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
-    """In-flight evaluation keeps using the policy snapshot it started with."""
+async def test_concurrent_policy_change_rejects_stale_generation() -> None:
+    """An evaluation that straddles a generation change is rejected as stale."""
     package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
     context = RequestContext(project="test-project")
     cache = MemoryCache.from_settings(Settings(_env_file=None))
 
     holder = _holder()
     fp_before = holder.fingerprint
-    key_before = decision_cache_key(package, context.project, revision=fp_before)
+    key_before = decision_cache_key(
+        package,
+        context.project,
+        revision=f"{fp_before}:g{holder.revision}",
+    )
 
     barrier = asyncio.Barrier(2)
 
@@ -374,22 +386,26 @@ async def test_deterministic_concurrency_inflight_uses_snapshot() -> None:
 
     async def reload_at_barrier() -> None:
         await barrier.wait()
-        edited = Policy.model_validate({"rules": {"new_package": {"mode": "log"}}})
+        edited = Policy.model_validate({"rules": {"new_package": {"mode": "block"}}})
         holder.replace_base(edited, default_source(Path("other.yaml"), now=NOW))
 
     eval_task = asyncio.create_task(eval_with_barrier())
     reload_task = asyncio.create_task(reload_at_barrier())
 
-    decision = await eval_task
+    with pytest.raises(CacheInvalidationError):
+        await eval_task
     await reload_task
 
     fp_after = holder.fingerprint
-    key_after = decision_cache_key(package, context.project, revision=fp_after)
+    key_after = decision_cache_key(
+        package,
+        context.project,
+        revision=f"{fp_after}:g{holder.revision}",
+    )
 
     assert fp_before != fp_after
     assert key_before != key_after
-    assert decision.action == DecisionAction.ALLOW
-    assert await cache.get(key_before) is not None
+    assert await cache.get(key_before) is None
 
     evaluator2 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     await evaluator2.evaluate_package(package, context)

@@ -97,13 +97,18 @@ class PackageEvaluator:
             return True
         return self._get_current_revision() == self._revision_at_start
 
+    def _cache_revision(self) -> int | str:
+        if self._get_current_revision is not None:
+            return f"{self._revision}:g{self._revision_at_start}"
+        return self._revision
+
     async def evaluate_package(
         self,
         package: PackageRef,
         context: RequestContext,
     ) -> PolicyDecision:
         """Decide qué hacer con ``package`` pedido desde ``context``."""
-        key = decision_cache_key(package, context.project, revision=self._revision)
+        key = decision_cache_key(package, context.project, revision=self._cache_revision())
         cached = (
             await self._cached(key)
             if self._cache_decisions and self._generation_still_current()
