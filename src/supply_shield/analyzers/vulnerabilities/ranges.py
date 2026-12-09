@@ -178,6 +178,7 @@ def _bound(value: object) -> str | None:
 def _listed(versions: list[object], version: str) -> bool:
     wanted = version.strip()
     parsed = _parse(wanted)
+    public = Version(parsed.public) if parsed is not None and parsed.local is not None else parsed
     for item in versions:
         if not isinstance(item, str):
             continue
@@ -187,7 +188,7 @@ def _listed(versions: list[object], version: str) -> bool:
         if parsed is None:
             continue
         other = _parse(text)
-        if other is not None and other == parsed:
+        if other is not None and other in (parsed, public):
             return True
     return False
 
@@ -208,6 +209,8 @@ def _order(left: str, right: str) -> int | None:
     parsed_right = _parse(right)
     if parsed_left is None or parsed_right is None:
         return None
+    if parsed_left.local is not None and parsed_right.local is None:
+        parsed_left = Version(parsed_left.public)
     if parsed_left < parsed_right:
         return -1
     if parsed_left > parsed_right:
