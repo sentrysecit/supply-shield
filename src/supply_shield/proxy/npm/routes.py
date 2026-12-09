@@ -6,6 +6,7 @@ decodificado una vez por el servidor ASGI y no se vuelve a decodificar.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import httpx
@@ -24,10 +25,12 @@ from supply_shield.proxy.download import verified_response
 from supply_shield.proxy.enforcement import (
     DECISION_HEADER,
     EnforcementTarget,
+    _is_stable_semver,
     blocked_response,
     blocked_versions,
     decide_versions,
     drop_blocked_npm_versions,
+    newest_version,
     strictest_action,
 )
 from supply_shield.proxy.npm.packument import (
@@ -185,6 +188,27 @@ async def _apply_npm_policy(
 ) -> str:
     """Quita las versiones bloqueadas y devuelve la acción más estricta de la respuesta."""
     metadata = to_upstream_metadata(packument, package)
+    tags = packument.get("dist-tags")
+    tagged = (
+        [version for version in tags.values() if isinstance(version, str)]
+        if isinstance(tags, dict)
+        else []
+    )
+    time_data = packument.get("time", {}) if isinstance(packument.get("time"), dict) else {}
+    all_versions = list(versions_of(packument).keys())
+    untagged = [v for v in all_versions if v not in tagged]
+
+    def _version_time(version: str) -> datetime:
+        t = time_data.get(version)
+        if isinstance(t, str):
+            try:
+                return datetime.fromisoformat(t.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+        return datetime.min.replace(tzinfo=UTC)
+
+    untagged_sorted = sorted(untagged, key=_version_time, reverse=True)
+    prioritized = tuple(dict.fromkeys([*tagged, *untagged_sorted]))
     decisions = await decide_versions(
         request.app,
         proxy.settings,
@@ -192,10 +216,33 @@ async def _apply_npm_policy(
         EnforcementTarget(
             Ecosystem.NPM,
             package,
-            tuple(versions_of(packument)),
+            prioritized,
             proxy.context,
         ),
     )
+    if isinstance(tags, dict):
+        latest = tags.get("latest")
+        for tag, version in list(tags.items()):
+            if isinstance(version, str) and (
+                version not in decisions or decisions[version].degraded
+            ):
+                del tags[tag]
+        if isinstance(latest, str) and (
+            latest not in decisions
+            or decisions[latest].degraded
+            or decisions[latest].action is DecisionAction.BLOCK
+        ):
+            tags.pop("latest", None)
+            allowed = [
+                version
+                for version, decision in decisions.items()
+                if decision.action is not DecisionAction.BLOCK and not decision.degraded
+            ]
+            stable_allowed = [v for v in allowed if _is_stable_semver(v)]
+            if stable_allowed:
+                replacement = newest_version(stable_allowed)
+                if replacement is not None:
+                    tags["latest"] = replacement
     blocked = blocked_versions(decisions)
     if blocked:
         _log.info("npm.packument.versions_blocked", package=package, versions=sorted(blocked))
