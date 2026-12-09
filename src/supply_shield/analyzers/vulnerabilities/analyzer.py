@@ -54,8 +54,10 @@ class VulnerabilityAnalyzer:
         """Devuelve un hallazgo por cada vulnerabilidad, uniendo los alias."""
         lookup = await self._client.advisories_for(package, context=context)
         findings = _findings(package, lookup.advisories)
-        if any(not advisory_id.startswith("MAL-") for advisory_id in lookup.failed_ids):
-            raise IncompleteAnalysisError(findings, "OSV advisory download did not finish")
+        if lookup.query_failed or any(
+            not advisory_id.startswith("MAL-") for advisory_id in lookup.failed_ids
+        ):
+            raise IncompleteAnalysisError(findings, "OSV advisory analysis did not finish")
         return findings
 
 
