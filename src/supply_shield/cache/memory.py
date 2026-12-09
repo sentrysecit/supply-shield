@@ -18,6 +18,7 @@ type _KeyIndex = dict[str, _KeySet]
 
 @dataclass(frozen=True, slots=True)
 class _Entry:
+    kind: CacheKind
     value: object
     expires_at: float
     package_id: str | None
@@ -101,6 +102,7 @@ class MemoryCache:
         package_id = package.identity if package is not None else None
         advisories = frozenset(advisory_ids)
         entry = _Entry(
+            kind=kind,
             value=value,
             expires_at=self._clock() + self._ttls[kind].total_seconds(),
             package_id=package_id,
@@ -123,6 +125,14 @@ class MemoryCache:
     async def invalidate_advisory(self, advisory_id: str) -> int:
         """Descarta las entradas que se guardaron con este id de aviso."""
         return self._drop_keys(self._by_advisory.get(advisory_id, builtins.set()))
+
+    async def clear(self, kind: CacheKind | None = None) -> int:
+        """Descarta todas las entradas, o solo las de ``kind``."""
+        self._purge_expired()
+        keys = [key for key, entry in self._entries.items() if kind is None or entry.kind is kind]
+        for key in keys:
+            self._forget(key)
+        return len(keys)
 
     def _drop_keys(self, keys: _KeySet) -> int:
         pending: list[str] = list(keys)

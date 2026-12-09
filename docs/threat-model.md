@@ -2,7 +2,7 @@
 
 - **Tarea:** D1-4 · Protección del proxy. **ADR:** [0017](adr/0017-proxy-protection-limits-and-rate-limit.md).
 - **Uso:** guía del pentest D5-8. Cada amenaza enlaza el código que la mitiga y el test que lo prueba (`Sxx` es el id de escenario del test que se nombra en la columna Test). Un bypass encontrado se añade aquí como fila nueva, con su test.
-Revisado por Dev 5 (Daniel Leiton) el 2026-12-04; los hallazgos del pentest (D5-8) se registrarán en docs/pentest.md
+Revisado por Dev 5 (Daniel Leiton) el 2026-12-04; los hallazgos del pentest (D5-8) se registrarán en [docs/pentest.md](pentest.md)
 
 ## Activos
 

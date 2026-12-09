@@ -146,6 +146,14 @@ class Settings(BaseSettings):
     # Directorio para almacenamiento de artefactos direccionado por hash.
     artifacts_dir: str = Field(default=".artifacts")
 
+    artifact_cache_enabled: bool = False
+    artifacts_max_bytes: int = Field(default=2 * 1024**3, ge=1)
+
+    cache_backend: Literal["memory", "redis"] = "memory"
+    cache_redis_timeout_seconds: float = Field(
+        default=0.25, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
+
     # SBOM observado por build (D2-4): máximo de builds retenidos en memoria
     # (política LRU por pareja proyecto/build).
     observed_builds_max_entries: int = Field(default=1024, ge=1)
@@ -204,12 +212,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _production_redis_is_protected(self) -> Self:
-        """En producción, el Redis compartido del rate limit va con TLS y contraseña.
+        """En producción, el Redis compartido va con TLS y contraseña.
 
-        Sin ellas, cualquiera en la red podría leer o borrar los contadores y
-        saltarse el límite.
+        Aplica al almacén del rate limit y a la caché de decisiones cuando su
+        backend es redis; sin ellas, cualquiera en la red podría leer o borrar
+        contadores y decisiones, y saltarse los límites.
         """
-        if self.environment != "production" or self.rate_limit_backend != "redis":
+        if self.environment != "production":
+            return self
+        if self.rate_limit_backend != "redis" and self.cache_backend != "redis":
             return self
         parts = urlsplit(self.redis_url)
         if parts.scheme != "rediss" or not parts.password:

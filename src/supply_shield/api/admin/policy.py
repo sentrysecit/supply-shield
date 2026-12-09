@@ -10,6 +10,7 @@ from supply_shield.api.admin.dependencies import AdminConfig, get_admin_config, 
 from supply_shield.api.admin.schemas import ErrorDetail, PolicyView
 from supply_shield.policy.holder import PolicyHolder, read_policy_file
 from supply_shield.policy.loader import PolicyLoadError
+from supply_shield.proxy.enforcement import clear_decision_cache
 
 _logger = structlog.get_logger(__name__)
 
@@ -61,6 +62,7 @@ async def reload_policy(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"La política no es válida; sigue activa la anterior. {exc}",
             ) from exc
+        await clear_decision_cache(request.app)
         holder.replace_base(policy, source)
     _logger.info(
         "admin.policy_reloaded",
