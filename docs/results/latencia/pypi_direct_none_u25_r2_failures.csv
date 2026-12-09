@@ -1,0 +1,3 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:pypi:failed,InstallFailedError('requests@2.34.2: HTTP 0 con 0 bytes en pypi:artifact'),1,2026-12-08T22:59:13Z,2026-12-08T22:59:13Z
+GET,pypi:artifact,"ConnectionResetError(10054, 'Se ha forzado la interrupción de una conexión existente por el host remoto', None, 10054, None)",1,2026-12-08T22:59:13Z,2026-12-08T22:59:13Z

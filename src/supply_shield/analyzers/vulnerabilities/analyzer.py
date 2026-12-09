@@ -40,6 +40,7 @@ class VulnerabilityAnalyzer:
     """
 
     rule = Rule.VULNERABILITY.value
+    decision_cacheable = True
 
     def __init__(self, client: OsvClient) -> None:
         self._client = client

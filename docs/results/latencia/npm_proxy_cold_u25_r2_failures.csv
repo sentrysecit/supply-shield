@@ -1,0 +1,4 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:npm:failed,InstallFailedError('GreenletExit()'),24,2026-12-08T22:54:08Z,2026-12-08T22:54:08Z
+GET,npm:artifact,RemoteDisconnected('Remote end closed connection without response'),1,2026-12-08T22:52:48Z,2026-12-08T22:52:48Z
+INSTALL,install:npm:failed,InstallFailedError('@types/node@26.6.6: HTTP 0 con 0 bytes en npm:artifact'),1,2026-12-08T22:52:48Z,2026-12-08T22:52:48Z
