@@ -88,7 +88,13 @@ Estado: **M** = mitigada y probada, **A** = riesgo aceptado (ver abajo).
 | T33 | T | Redirección con barra final construida con el `Host` del cliente (`redirect_slashes`) | Redirección abierta sin auth | `redirect_slashes=False`; `/pypi/simple/<nombre>` sirve el índice ahí mismo (con token), sin redirigir: no existe `Location` | `main.py`, `src/supply_shield/proxy/pypi/router.py` | `tests/unit/proxy/pypi/test_pypi_router.py` | M |
 | T34 | R | El cliente elige su `X-Request-Id` y puede repetir el de otra petición | Correlación de auditoría confusa | Formato acotado (ADR 0016); el id sirve para correlacionar, no como prueba | `src/supply_shield/logging.py` | — | A |
 | T35 | I | `/metrics` abierto: el atacante ve si sus sondeos suman a `rejected_requests_total` | Oráculo de detección | Labels sin proyectos ni paquetes (ADR 0016) | `api/metrics.py` | — | A |
-| T36 | I | Packuments e índices 200 sin `Cache-Control: private` ni `Vary: Authorization` | Caché compartida que sirve la respuesta de otro proyecto | RFC 9111: una caché compartida no reutiliza respuestas a peticiones con `Authorization` | `api/security_headers.py` | — | A |
+| T36 | I | Packuments e índices 200 sin `Cache-Control: private` ni `Vary: Authorization` | Caché compartida que sirve la respuesta de otro proyecto | RFC 9111: una caché compartida no reutiliza respuestas a peticiones con `Authorization` | `api/security_headers.py` | — | Supersedido por PEN-29 |
+| T37 | T | Almacén de artefactos en disco: archivo manipulado en disco | Servir artefacto corrupto si el hash no se verifica al leer | Verificación de hash (SHA-256/SHA-512) en streaming al abrir; archivo corrupto se borra y se re-descarga; tope total de bytes sin desalojo (`artifacts_max_bytes`); `sha1:` nunca se cachea | `cache/artifacts.py` (`open_verified`, `ArtifactWriter`), `proxy/download.py` | `test_wired_caches.py` (W-03, W-04, W-08) | M |
+| T38 | T | Caché de decisiones en Redis: atacante con acceso a Redis escribe decisión `allow` | Saltarse el bloqueo inyectando claves en Redis | Producción exige `rediss://` con contraseña (`config.py` validator); compose de desarrollo publica el puerto y mantiene el backend `memory`; claves prefijadas y con fingerprint de política | `cache/redis.py`, `cache/keys.py`, `config.py` | `test_wired_caches.py` (W-05, W-09) | M |
+| T39 | T | Decisión de bloqueo no aplicada a todas las formas de versión | Bypass de decisión de bloqueo | Normalización completa de versiones antes de decidir | `proxy/enforcement.py` (`version_is_blocked`) | `PEN-10 (detalle en advisory privado)` | Abierto |
+| T40 | T | Validación insuficiente del destino de un servicio de análisis | Acceso no autorizado a red interna | Validación estricta de destinos configurados | `config.py` (`_validate_osv_base_url`) | `PEN-22 (detalle en advisory privado)` | Abierto |
+| T41 | T | Invalidación de decisiones al cambiar la información de vulnerabilidad | Evasión de bloqueo por caché obsoleta | Invalidación automática al actualizar avisos | `core/evaluator.py`, `cache/protocol.py`, `api/admin/security.py` | `PEN-26 (detalle en advisory privado)` | Corregido (#118, `383726e`) |
+| T42 | T | Canonicalización incompleta de nombres o ámbitos internos | Evasión de bloqueo por scope interno | Canonicalización completa de nombres y scopes | `analyzers/dependency_confusion/detector.py` | `PEN-02 (detalle en advisory privado)` | Abierto |
 
 ## Riesgos aceptados
 
@@ -98,7 +104,8 @@ Estado: **M** = mitigada y probada, **A** = riesgo aceptado (ver abajo).
 - **T31 · Envenenamiento de caché.** La caché y sus claves son de D3-x; aquí solo se documenta.
 - **T34 · `X-Request-Id` del cliente.** Se acepta para correlacionar con el balanceador (ADR 0016). Quien investigue no debe tomarlo como identidad.
 - **T35 · `/metrics` abierto.** Se protege en el despliegue (red interna o reverse proxy), como indica ADR 0016.
-- **T36 · Respuestas 200 cacheables.** Hasta D1-3 las respuestas no dependen del proyecto; cuando dependan, añadir `Cache-Control: private`.
+
+**Nota:** T36 se reclasificó como hallazgo y queda fuera de riesgos aceptados: **PEN-29 (detalle en advisory privado)**.
 
 ## Fuera de alcance
 

@@ -9,6 +9,7 @@ a cada etiqueta.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import cast
 
@@ -127,6 +128,8 @@ class RedisCache:
                 await self._client.expire(pset, ttl)
             except (RedisError, OSError, TimeoutError) as error:
                 self._unavailable("set index package", error)
+                with contextlib.suppress(RedisError, OSError, TimeoutError):
+                    await self._client.delete(key)
                 return
 
         # Indexar para invalidación por aviso
@@ -137,6 +140,8 @@ class RedisCache:
                 await self._client.expire(aset, ttl)
             except (RedisError, OSError, TimeoutError) as error:
                 self._unavailable("set index advisory", error)
+                with contextlib.suppress(RedisError, OSError, TimeoutError):
+                    await self._client.delete(key)
                 return
 
     async def invalidate_package(self, package: PackageRef) -> int:

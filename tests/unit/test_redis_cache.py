@@ -7,6 +7,8 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from redis.asyncio import Redis as AsyncRedis
+from redis.exceptions import RedisError
 
 from supply_shield.cache.protocol import CacheKind
 from supply_shield.cache.redis import CacheInvalidationError, RedisCache
@@ -192,3 +194,90 @@ async def test_clear_fails_closed_when_redis_fails(cache: RedisCache) -> None:
 
     with pytest.raises(CacheInvalidationError):
         await cache.clear(CacheKind.DECISIONS)
+
+
+class _StatefulRedis:
+    """Falso de Redis en memoria: setex escribe, sadd indexa, smembers lista."""
+
+    def __init__(self, *, falla_sadd_en: int | None = None) -> None:
+        self._datos: dict[str, str] = {}
+        self._index: dict[str, set[str]] = {}
+        self.falla_sadd_en = falla_sadd_en
+        self.veces_sadd = 0
+
+    async def get(self, key: str) -> str | None:
+        return self._datos.get(key)
+
+    async def setex(self, key: str, ttl: int, valor: str) -> None:
+        self._datos[key] = valor
+
+    async def sadd(self, conjunto: str, miembro: str) -> int:
+        self.veces_sadd += 1
+        if self.falla_sadd_en is not None and self.veces_sadd == self.falla_sadd_en:
+            raise RedisError("el indexado falló")
+        self._index.setdefault(conjunto, set()).add(miembro)
+        return 1
+
+    async def expire(self, nombre: str, ttl: int) -> None:
+        return None
+
+    async def smembers(self, nombre: str) -> set[str]:
+        return set(self._index.get(nombre, ()))
+
+    async def delete(self, *claves: str) -> int:
+        eliminadas = 0
+        for clave in claves:
+            if clave in self._datos:
+                del self._datos[clave]
+                eliminadas += 1
+        return eliminadas
+
+    async def close(self) -> None:
+        return None
+
+
+def _clave_decision(paquete: PackageRef) -> str:
+    return f"decision:{paquete.identity}:{paquete.version or '*'}"
+
+
+@pytest.mark.asyncio
+async def test_set_falla_index_paquete_borra_clave() -> None:
+    """setex escribe y el indexado de paquete falla: la clave no queda servible."""
+    client = _StatefulRedis(falla_sadd_en=1)
+    cache = RedisCache(cast(AsyncRedis, client))
+    paquete = PackageRef.of(Ecosystem.NPM, "lodash", "4.17.21")
+    clave = _clave_decision(paquete)
+    await cache.set(clave, {"action": "allow"}, kind=CacheKind.DECISIONS, package=paquete)
+    assert await cache.get(clave) is None
+    assert await cache.invalidate_package(paquete) == 0
+
+
+@pytest.mark.asyncio
+async def test_set_falla_index_aviso_borra_clave() -> None:
+    """setex escribe, indexa el paquete y falla el indexado de aviso: se borra la clave."""
+    client = _StatefulRedis(falla_sadd_en=2)
+    cache = RedisCache(cast(AsyncRedis, client))
+    paquete = PackageRef.of(Ecosystem.NPM, "lodash", "4.17.21")
+    clave = _clave_decision(paquete)
+    await cache.set(
+        clave,
+        {"action": "allow"},
+        kind=CacheKind.DECISIONS,
+        package=paquete,
+        advisory_ids=("GHSA-1234",),
+    )
+    assert await cache.get(clave) is None
+    assert await cache.invalidate_package(paquete) == 0
+    assert await cache.invalidate_advisory("GHSA-1234") == 0
+
+
+@pytest.mark.asyncio
+async def test_set_indexa_para_invalidar_despues() -> None:
+    """set con package indexa la clave y invalidate_package la borra."""
+    client = _StatefulRedis()
+    cache = RedisCache(cast(AsyncRedis, client))
+    paquete = PackageRef.of(Ecosystem.NPM, "lodash", "4.17.21")
+    clave = _clave_decision(paquete)
+    await cache.set(clave, {"action": "allow"}, kind=CacheKind.DECISIONS, package=paquete)
+    assert await cache.invalidate_package(paquete) == 1
+    assert await cache.get(clave) is None

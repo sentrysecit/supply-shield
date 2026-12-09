@@ -185,18 +185,18 @@ class ArtifactWriter:
         if handle is None or self._failed:
             return
         try:
-            reserved = self._store._try_reserve(len(chunk))
+            reserved = await asyncio.to_thread(self._store._try_reserve, len(chunk))
         except OSError as error:
-            self._fail("reserve", error)
+            await self._fail("reserve", error)
             return
         if not reserved:
-            self._skip_cache()
+            await self._skip_cache()
             return
         try:
             await asyncio.to_thread(handle.write, chunk)
         except OSError as error:
             self._store._release_inflight(len(chunk))
-            self._fail("write", error)
+            await self._fail("write", error)
             return
         self._size += len(chunk)
         self._reserved += len(chunk)
@@ -212,7 +212,7 @@ class ArtifactWriter:
                 try:
                     await asyncio.to_thread(handle.close)
                 except OSError as error:
-                    self._fail("commit", error)
+                    await self._fail("commit", error)
                     return
                 await self._publish()
             finally:
@@ -227,12 +227,12 @@ class ArtifactWriter:
             try:
                 await asyncio.to_thread(handle.close)
             except OSError as error:
-                self._fail("abort", error)
+                await self._fail("abort", error)
                 return
         try:
-            await asyncio.to_thread(self._discard_temporary)
+            await self._discard_temporary()
         except OSError as error:
-            self._fail("abort", error)
+            await self._fail("abort", error)
         self._release_reservation()
 
     async def _publish(self) -> bool:
@@ -240,7 +240,7 @@ class ArtifactWriter:
         try:
             blocked_by_cap = await asyncio.to_thread(self._place)
         except OSError as error:
-            self._fail("commit", error)
+            await self._fail("commit", error)
             return False
         self._published = True
         if blocked_by_cap:
@@ -262,12 +262,12 @@ class ArtifactWriter:
         with self._store._lock:
             stored = self._store._entry_size(entry)
             if stored:
-                self._discard_temporary()
+                self._discard_temporary_sync()
                 return False
             charge = self._size
             if charge > 0 and self._store._occupied() + charge > self._store._max_bytes:
                 self._store._report_full(self._key)
-                self._discard_temporary()
+                self._discard_temporary_sync()
                 return True
             entry.parent.mkdir(parents=True, exist_ok=True)
             tmp.replace(entry)
@@ -285,7 +285,7 @@ class ArtifactWriter:
         try:
             await asyncio.to_thread(self._write_sidecar, encoded | {self._encoded_identity})
         except OSError as error:
-            self._fail("commit", error)
+            await self._fail("commit", error)
 
     def _write_sidecar(self, identities: frozenset[str]) -> None:
         """Reescribe el sidecar entero vía un temporal: nunca queda a medias."""
@@ -296,8 +296,11 @@ class ArtifactWriter:
         tmp.write_text("".join(f"{line}\n" for line in sorted(identities)))
         tmp.replace(target)
 
-    def _discard_temporary(self) -> None:
+    async def _discard_temporary(self) -> None:
         """Borra el temporal y quita ``.tmp`` cuando ya no queda nadie escribiendo."""
+        await asyncio.to_thread(self._discard_temporary_sync)
+
+    def _discard_temporary_sync(self) -> None:
         tmp = self._tmp_path
         if tmp is None:
             return
@@ -311,7 +314,7 @@ class ArtifactWriter:
             with contextlib.suppress(OSError):
                 tmp_dir.rmdir()
 
-    def _fail(self, operation: str, error: BaseException) -> None:
+    async def _fail(self, operation: str, error: BaseException) -> None:
         """Desactiva la caché para esta descarga y deja rastro del fallo."""
         if self._failed:
             return
@@ -320,12 +323,12 @@ class ArtifactWriter:
         handle, self._handle = self._handle, None
         if handle is not None:
             with contextlib.suppress(OSError):
-                handle.close()
+                await asyncio.to_thread(handle.close)
         with contextlib.suppress(OSError):
-            self._discard_temporary()
+            await self._discard_temporary()
         self._release_reservation()
 
-    def _skip_cache(self) -> None:
+    async def _skip_cache(self) -> None:
         """El tope de bytes no tiene sitio: esta descarga deja de cachearse.
 
         No es un fallo de disco. Se avisa una sola vez por almacén, se descarta
@@ -339,9 +342,9 @@ class ArtifactWriter:
         handle, self._handle = self._handle, None
         if handle is not None:
             with contextlib.suppress(OSError):
-                handle.close()
+                await asyncio.to_thread(handle.close)
         with contextlib.suppress(OSError):
-            self._discard_temporary()
+            await self._discard_temporary()
         self._release_reservation()
 
     def _release_reservation(self) -> None:

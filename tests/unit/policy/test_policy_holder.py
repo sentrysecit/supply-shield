@@ -10,7 +10,6 @@ import pytest
 
 from supply_shield.cache import MemoryCache
 from supply_shield.cache.keys import decision_cache_key
-from supply_shield.cache.redis import CacheInvalidationError
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, PackageRef, RequestContext, Severity
 from supply_shield.core.analyzer import Analyzer
@@ -84,10 +83,30 @@ def _block_analyzer() -> Analyzer:
     return _Block()
 
 
+def _warn_analyzer() -> Analyzer:
+    class _Warn:
+        rule = "new_package"
+        decision_cacheable = True
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            return [
+                Finding(
+                    rule="new_package",
+                    severity=Severity.LOW,
+                    source="test",
+                    detail="published recently",
+                    package=package,
+                )
+            ]
+
+    return _Warn()
+
+
 def _build_evaluator(
     holder: PolicyHolder, analyzers: tuple[Analyzer, ...], cache: MemoryCache
 ) -> PackageEvaluator:
-    """Mirror production build_evaluator: uses holder.current and holder.fingerprint."""
+    """Mirror production build_evaluator: current policy, fingerprint and rebuild seam."""
     return PackageEvaluator(
         analyzers,
         holder.current,
@@ -96,6 +115,7 @@ def _build_evaluator(
             revision=holder.fingerprint,
             revision_at_start=holder.revision,
             get_current_revision=lambda: holder.revision,
+            get_current_policy=lambda: holder.current,
         ),
     )
 
@@ -341,7 +361,7 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
 
     holder = _holder()
     fp1 = holder.fingerprint
-    key1 = decision_cache_key(package, context.project, revision=f"{fp1}:g{holder.revision}")
+    key1 = decision_cache_key(package, context.project, revision=f"{fp1}:g0")
 
     evaluator1 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     decision1 = await evaluator1.evaluate_package(package, context)
@@ -352,7 +372,7 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
 
     holder.put_exception(uuid4(), _api_exception("CVE-BLOCK"))
     fp2 = holder.fingerprint
-    key2 = decision_cache_key(package, context.project, revision=f"{fp2}:g{holder.revision}")
+    key2 = decision_cache_key(package, context.project, revision=f"{fp2}:g1")
     assert fp1 != fp2
     assert key1 != key2
 
@@ -363,24 +383,20 @@ async def test_stale_allow_never_returned_after_policy_change() -> None:
     assert await cache.get(key2) is not None
 
 
-async def test_concurrent_policy_change_rejects_stale_generation() -> None:
-    """An evaluation that straddles a generation change is rejected as stale."""
+async def test_a_concurrent_evaluation_completes_under_the_current_policy() -> None:
+    """An in-flight evaluation is retried under the policy active when it finishes."""
     package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
     context = RequestContext(project="test-project")
     cache = MemoryCache.from_settings(Settings(_env_file=None))
 
     holder = _holder()
     fp_before = holder.fingerprint
-    key_before = decision_cache_key(
-        package,
-        context.project,
-        revision=f"{fp_before}:g{holder.revision}",
-    )
+    key_before = decision_cache_key(package, context.project, revision=f"{fp_before}:g0")
 
     barrier = asyncio.Barrier(2)
 
     async def eval_with_barrier() -> PolicyDecision:
-        evaluator = _build_evaluator(holder, (_allow_analyzer(),), cache)
+        evaluator = _build_evaluator(holder, (_warn_analyzer(),), cache)
         await barrier.wait()
         return await evaluator.evaluate_package(package, context)
 
@@ -392,21 +408,44 @@ async def test_concurrent_policy_change_rejects_stale_generation() -> None:
     eval_task = asyncio.create_task(eval_with_barrier())
     reload_task = asyncio.create_task(reload_at_barrier())
 
-    with pytest.raises(CacheInvalidationError):
-        await eval_task
+    decision = await eval_task
     await reload_task
 
     fp_after = holder.fingerprint
-    key_after = decision_cache_key(
-        package,
-        context.project,
-        revision=f"{fp_after}:g{holder.revision}",
-    )
+    key_after = decision_cache_key(package, context.project, revision=f"{fp_after}:g1")
 
     assert fp_before != fp_after
     assert key_before != key_after
+    assert decision.action is DecisionAction.BLOCK, f"Stale decision served: {decision.action}"
     assert await cache.get(key_before) is None
 
     evaluator2 = _build_evaluator(holder, (_allow_analyzer(),), cache)
     await evaluator2.evaluate_package(package, context)
     assert await cache.get(key_after) is not None
+
+
+async def test_a_revoked_state_does_not_reuse_the_previous_cache_key() -> None:
+    """Revoking an exception must not revive an allow cached under the earlier key."""
+    package = PackageRef.of(Ecosystem.NPM, "test-pkg", "1.0.0")
+    context = RequestContext(project="test-project")
+    cache = MemoryCache.from_settings(Settings(_env_file=None))
+
+    holder = _holder()
+    fp0 = holder.fingerprint
+    key0 = decision_cache_key(package, context.project, revision=f"{fp0}:g0")
+
+    evaluator = _build_evaluator(holder, (_allow_analyzer(),), cache)
+    allow = await evaluator.evaluate_package(package, context)
+    assert allow.action == DecisionAction.ALLOW
+    assert await cache.get(key0) is not None
+
+    exception_id = uuid4()
+    holder.put_exception(exception_id, _api_exception("CVE-BLOCK"))
+    holder.remove_exception(exception_id)
+    assert holder.fingerprint == fp0
+
+    evaluator = _build_evaluator(holder, (_block_analyzer(),), cache)
+    after = await evaluator.evaluate_package(package, context)
+
+    assert after.action is not DecisionAction.ALLOW, f"Stale allow served: {after.action}"
+    assert [finding.rule for finding in after.findings] == ["test_block"]

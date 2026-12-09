@@ -35,4 +35,8 @@ Thumbs.db
 # Local planning docs and codebase-memory tooling index (not repo content)
 docs/stories/
 .codebase-memory/
+
+# Pentest private findings (Media/Alta PoCs never committed)
+tests/pentest/private/
 .artifacts/
+.demo/

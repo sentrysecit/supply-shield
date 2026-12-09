@@ -39,9 +39,11 @@ dev = [
     "aiosqlite>=0.22.1",
     "bandit>=1.9.4",
     "commitizen>=4.19.2",
+    "imageio-ffmpeg>=0.8.2",
     "jsonschema>=4.26.0",
     "locust>=2.48.0",
     "mypy>=2.4.0",
+    "pillow>=13.0.0",
     "pip-audit>=2.10.1",
     "pre-commit>=4.6.2",
     "pytest>=9.1.1",
@@ -50,6 +52,10 @@ dev = [
     "respx>=0.23.1",
     "ruff>=0.16.10",
     "types-pyyaml>=6.0.12.20261030",
+]
+video = [
+    "imageio-ffmpeg>=0.8.2",
+    "pillow>=13.0.0",
 ]
 
 [tool.ruff]
@@ -91,6 +97,10 @@ plugins = ["pydantic.mypy"]
 files = ["src", "tests", "scripts", "eval", "bench"]
 mypy_path = "typings"
 
+[[tool.mypy.overrides]]
+module = ["PIL", "PIL.*", "imageio_ffmpeg"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -105,6 +115,7 @@ addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib"]
 markers = [
     "integration: tests that talk to real external services (deselect with -m \"not integration\")",
     "e2e: tests that require the docker-compose.e2e.yml stack (Verdaccio, pypiserver, mock OSV)",
+    "pentest: attack cases against the proxy (local only, no network)",
 ]
 
 [tool.coverage.run]

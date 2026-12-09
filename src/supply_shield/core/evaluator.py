@@ -49,9 +49,12 @@ class EvaluationRequest:
     entra en la clave para no reutilizar una decisión cuando cambia una excepción.
     ``gate`` se comparte entre peticiones; sin ella cada evaluación usa la suya.
     ``revision_at_start`` es el valor de ``holder.revision`` (int) cuando se
-    construye el evaluador, usado como guardia de generación para decisiones
-    en vuelo. ``get_current_revision`` devuelve el valor actual de
-    ``holder.revision`` para comparar antes de almacenar o servir.
+    construye el evaluador: con ``get_current_revision`` puesto, entra también en
+    la clave para que un estado revocado (el fingerprint vuelve a un valor
+    anterior) no reutilice claves de antes. ``get_current_policy`` devuelve la
+    política activa ahora: con ella, una evaluación que sobrevive a un cambio de
+    política se recalcula bajo la política actual en vez de servir el resultado
+    anterior ni fallar.
     """
 
     cache: Cache | None = None
@@ -60,6 +63,7 @@ class EvaluationRequest:
     gate: EvaluationGate | None = None
     revision_at_start: int = 0
     get_current_revision: Callable[[], int] | None = None
+    get_current_policy: Callable[[], Policy] | None = None
 
 
 class PackageEvaluator:
@@ -90,6 +94,7 @@ class PackageEvaluator:
         self._gate = options.gate if options.gate is not None else EvaluationGate()
         self._revision_at_start = options.revision_at_start
         self._get_current_revision = options.get_current_revision
+        self._get_current_policy = options.get_current_policy
 
     def _generation_still_current(self) -> bool:
         """Devuelve True si la revisión de la política no cambió desde que se creó el evaluador."""
@@ -98,9 +103,17 @@ class PackageEvaluator:
         return self._get_current_revision() == self._revision_at_start
 
     def _cache_revision(self) -> int | str:
-        if self._get_current_revision is not None:
-            return f"{self._revision}:g{self._revision_at_start}"
-        return self._revision
+        """Revisión que entra en la clave: la del llamador más la generación del holder.
+
+        ``revision_at_start`` es la revisión monótona de ``PolicyHolder`` al construir
+        el evaluador. Sumarla a la clave hace que dos estados con el mismo contenido
+        (por ejemplo, revocar una excepción devuelve el fingerprint anterior) nunca
+        compartan clave: una decisión de antes del hallazgo bloqueante no puede
+        reutilizarse tras la revocación.
+        """
+        if self._get_current_revision is None:
+            return self._revision
+        return f"{self._revision}:g{self._revision_at_start}"
 
     async def evaluate_package(
         self,
@@ -128,12 +141,10 @@ class PackageEvaluator:
         finally:
             if task.done():
                 self._gate.inflight.pop(gate_key, None)
-        if self._generation_still_current():
-            _audit(package, context, decision, cached=False)
-            return decision
-        raise CacheInvalidationError(
-            f"evaluation for {package.purl} computed under stale policy generation"
-        )
+        if not self._generation_still_current():
+            return await self._rebuild(package, context)
+        _audit(package, context, decision, cached=False)
+        return decision
 
     async def _start(
         self,
@@ -152,6 +163,34 @@ class PackageEvaluator:
             )
             self._gate.inflight[gate_key] = task
             return task
+
+    async def _rebuild(self, package: PackageRef, context: RequestContext) -> PolicyDecision:
+        """Recalcula la evaluación bajo la política activa, con un solo reintento.
+
+        El resultado calculado con la política anterior no se sirve: si la política
+        nueva es más estricta, el cliente vería un ALLOW obsoleto. El evaluador
+        reconstruido no lleva el seam de política, así que un segundo cambio
+        durante el reintento falla cerrado en vez de reintentar sin límite.
+        """
+        current_policy = self._get_current_policy
+        current_revision = self._get_current_revision
+        if current_policy is None or current_revision is None:
+            raise CacheInvalidationError(
+                f"evaluation for {package.purl} computed under stale policy generation"
+            )
+        rebuilt = PackageEvaluator(
+            self._analyzers,
+            current_policy(),
+            EvaluationRequest(
+                cache=self._cache,
+                revision=self._revision,
+                timeout_seconds=self._timeout,
+                gate=self._gate,
+                revision_at_start=current_revision(),
+                get_current_revision=current_revision,
+            ),
+        )
+        return await rebuilt.evaluate_package(package, context)
 
     async def _compute(
         self,

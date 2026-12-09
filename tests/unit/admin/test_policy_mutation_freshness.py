@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 from fastapi import FastAPI
 
-from supply_shield.api.admin import sync
+from supply_shield.api.admin.sync import refresh_policy_exceptions
 from supply_shield.cache.keys import decision_cache_key
 from supply_shield.config import Settings
 from supply_shield.core import (
@@ -74,6 +74,7 @@ def _write(path: Path, content: str) -> None:
 def _decision_key(
     app: FastAPI, holder: PolicyHolder, settings: Settings, package: PackageRef = LODASH
 ) -> str:
+    """Clave de un evaluador construido ahora: fingerprint, analizadores, umbrales y generación."""
     identity = app.state.analyzer_identity
     revision = (
         f"{holder.fingerprint}:a{identity}"
@@ -108,12 +109,12 @@ async def test_creating_an_exception_drops_the_decision_of_its_package(
 ) -> None:
     evaluator, detector = _harness(admin_app, admin_settings())
     fingerprint = holder.fingerprint
+    generation = holder.revision
 
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
-    settings = admin_settings()
     assert (
-        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, settings))
+        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, admin_settings()))
         is not None
     )
 
@@ -125,9 +126,7 @@ async def test_creating_an_exception_drops_the_decision_of_its_package(
     assert (
         await admin_app.state.decision_cache.get(
             decision_cache_key(
-                LODASH,
-                FRONTEND.project,
-                revision=f"{fingerprint}:a{identity}:t{settings.typosquatting_report_threshold}:m{settings.typosquatting_medium_threshold}:h{settings.typosquatting_high_threshold}:c{settings.typosquatting_critical_threshold}",
+                LODASH, FRONTEND.project, revision=f"{fingerprint}:a{identity}:g{generation}"
             )
         )
         is None
@@ -177,8 +176,8 @@ async def test_revoking_an_exception_leaves_unrelated_decisions_intact(
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
     await evaluator.evaluate_package(other, FRONTEND)
-    settings = admin_settings()
-    other_key = _decision_key(admin_app, holder, settings, other)
+    lodash_key = _decision_key(admin_app, holder, admin_settings())
+    other_key = _decision_key(admin_app, holder, admin_settings(), other)
 
     created = (await admin.post(URL, json=_body())).json()
     await admin.post(
@@ -186,9 +185,7 @@ async def test_revoking_an_exception_leaves_unrelated_decisions_intact(
         json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
     )
 
-    assert (
-        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, settings)) is None
-    )
+    assert await admin_app.state.decision_cache.get(lodash_key) is None
     assert await admin_app.state.decision_cache.get(other_key) is not None
 
 
@@ -249,7 +246,7 @@ async def test_a_refresh_that_drops_a_revoked_exception_invalidates_its_decision
     await repository.revoke_exception(
         created.id, ExceptionRevocation(revoked_by="otra-replica", reason="x")
     )
-    await sync.refresh_policy_exceptions(holder, repository, today=_NOW.date(), app=admin_app)
+    await refresh_policy_exceptions(holder, repository, today=_NOW.date(), app=admin_app)
 
     # Nuevo evaluador tras el refresh (como hace build_evaluator por petición)
     evaluator, detector = _harness(admin_app, admin_settings())
@@ -308,8 +305,7 @@ async def test_a_failed_reload_keeps_the_cached_decisions(
 
     assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
     assert holder.fingerprint == fingerprint
-    settings = admin_settings()
     assert (
-        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, settings))
+        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, admin_settings()))
         is not None
     )

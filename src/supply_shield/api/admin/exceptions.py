@@ -29,6 +29,7 @@ from supply_shield.api.admin.schemas import (
     ExceptionView,
     Page,
 )
+from supply_shield.cache.redis import CacheInvalidationError
 from supply_shield.core.enums import Ecosystem
 from supply_shield.db.repository import (
     AdminRepository,
@@ -40,6 +41,7 @@ from supply_shield.db.repository import (
     ExceptionStatus,
 )
 from supply_shield.policy.holder import PolicyHolder
+from supply_shield.policy.models import PolicyException
 from supply_shield.proxy.enforcement import flush_policy_decisions
 
 _logger = structlog.get_logger(__name__)
@@ -82,6 +84,23 @@ def _client(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
+async def _flush_or_log(request: Request, exception_id: UUID, exception: PolicyException) -> None:
+    """Descarta las decisiones afectadas por una excepción ya aplicada.
+
+    La mutación (fila y política activa) ya está confirmada cuando se llama: si el
+    descarte falla, el fallo se registra y la respuesta sigue informando del cambio
+    realizado, para que el cliente no reintente a ciegas y cree un duplicado.
+    """
+    try:
+        await flush_policy_decisions(request.app, [exception])
+    except CacheInvalidationError:
+        _logger.error(
+            "admin.exception_cache_flush_failed",
+            exception_id=str(exception_id),
+            exc_info=True,
+        )
+
+
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
@@ -121,7 +140,7 @@ async def create_exception(  # noqa: PLR0913 - dependencias inyectadas por FastA
     async with holder.lock:
         record = await repository.create_exception(draft)
         holder.put_exception(record.id, policy_exception)
-    await flush_policy_decisions(request.app, [policy_exception])
+    await _flush_or_log(request, record.id, policy_exception)
     _logger.info(
         "admin.exception_created",
         exception_id=str(record.id),
@@ -217,16 +236,15 @@ async def revoke_exception(  # noqa: PLR0913 - dependencias inyectadas por FastA
         except ExceptionNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND) from exc
         except ExceptionAlreadyRevokedError as exc:
-            # Por si otra réplica la revocó y este proceso aún no refrescó.
             holder.remove_exception(exception_id)
             if stale is not None:
-                await flush_policy_decisions(request.app, [stale])
+                await _flush_or_log(request, exception_id, stale)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="La excepción ya estaba revocada."
             ) from exc
         holder.remove_exception(record.id)
     if stale is not None:
-        await flush_policy_decisions(request.app, [stale])
+        await _flush_or_log(request, record.id, stale)
     _logger.info(
         "admin.exception_revoked",
         exception_id=str(record.id),

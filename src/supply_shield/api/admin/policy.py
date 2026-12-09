@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from supply_shield.api.admin.dependencies import AdminConfig, get_admin_config, get_policy_holder
 from supply_shield.api.admin.schemas import ErrorDetail, PolicyView
+from supply_shield.cache.redis import CacheInvalidationError
 from supply_shield.policy.holder import PolicyHolder, read_policy_file
 from supply_shield.policy.loader import PolicyLoadError
 from supply_shield.proxy.enforcement import clear_decision_cache
@@ -43,7 +44,9 @@ async def reload_policy(
     Si el archivo no existe o no es válido, **la política anterior sigue activa**:
     un error al editar el YAML no deja al proxy sin reglas. Las excepciones creadas
     por la API se conservan. El archivo es siempre el configurado: la petición no
-    puede elegir otra ruta.
+    puede elegir otra ruta. La caché de decisiones se descarta después de publicar
+    la política nueva: si ese descarte falla, la política nueva sigue activa y el
+    fallo queda registrado, porque una caída de caché no veta un cambio de política.
     """
     client = request.client.host if request.client else None
     async with holder.lock:
@@ -62,8 +65,16 @@ async def reload_policy(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"La política no es válida; sigue activa la anterior. {exc}",
             ) from exc
-        await clear_decision_cache(request.app)
         holder.replace_base(policy, source)
+        try:
+            await clear_decision_cache(request.app)
+        except CacheInvalidationError:
+            _logger.error(
+                "admin.policy_reload_cache_clear_failed",
+                policy_revision=holder.revision,
+                client=client,
+                exc_info=True,
+            )
     _logger.info(
         "admin.policy_reloaded",
         sha256=source.sha256,

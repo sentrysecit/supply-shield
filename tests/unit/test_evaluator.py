@@ -7,6 +7,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 import respx
 
 from supply_shield.analyzers.heuristics import (
@@ -22,6 +23,7 @@ from supply_shield.analyzers.vulnerabilities import build_osv_analyzers
 from supply_shield.cache import MemoryCache
 from supply_shield.cache.keys import decision_cache_key
 from supply_shield.cache.protocol import CacheKind
+from supply_shield.cache.redis import CacheInvalidationError
 from supply_shield.config import Settings
 from supply_shield.core import (
     Analyzer,
@@ -503,6 +505,146 @@ async def test_an_invalid_cached_payload_is_treated_as_a_miss() -> None:
 
     assert calls == 1
     assert decision.action is DecisionAction.ALLOW
+
+
+async def test_an_evaluation_that_outlives_a_policy_change_completes_under_the_current_policy() -> (
+    None
+):
+    generation = {"value": 0}
+    current = {"policy": Policy()}
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Gated:
+        rule = "new_package"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            started.set()
+            await release.wait()
+            return [
+                Finding(
+                    rule="new_package",
+                    severity=Severity.LOW,
+                    source="test",
+                    detail="published recently",
+                    package=package,
+                )
+            ]
+
+    strict = Policy.model_validate({"rules": {"new_package": {"mode": "block"}}})
+    cache = _cache()
+    evaluator = PackageEvaluator(
+        (_Gated(),),
+        Policy(),
+        EvaluationRequest(
+            cache=cache,
+            revision=7,
+            revision_at_start=0,
+            get_current_revision=lambda: generation["value"],
+            get_current_policy=lambda: current["policy"],
+        ),
+    )
+
+    pending = asyncio.create_task(evaluator.evaluate_package(_PACKAGE, _CONTEXT))
+    await started.wait()
+    generation["value"] = 1
+    current["policy"] = strict
+    release.set()
+    decision = await pending
+
+    assert decision.action is DecisionAction.BLOCK, f"Stale decision served: {decision.action}"
+
+
+async def test_a_stale_generation_without_a_rebuild_seam_fails_closed() -> None:
+    generation = {"value": 0}
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Gated:
+        rule = "vulnerability"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            started.set()
+            await release.wait()
+            return []
+
+    evaluator = PackageEvaluator(
+        (_Gated(),),
+        Policy(),
+        EvaluationRequest(
+            revision=7,
+            revision_at_start=0,
+            get_current_revision=lambda: generation["value"],
+        ),
+    )
+
+    pending = asyncio.create_task(evaluator.evaluate_package(_PACKAGE, _CONTEXT))
+    await started.wait()
+    generation["value"] = 1
+    release.set()
+
+    with pytest.raises(CacheInvalidationError):
+        await pending
+
+
+async def test_a_second_policy_change_during_the_retry_fails_closed() -> None:
+    generation = {"value": 0}
+    current = {"policy": Policy()}
+    release1 = asyncio.Event()
+    release2 = asyncio.Event()
+    first_started = asyncio.Event()
+    retry_started = asyncio.Event()
+    calls = 0
+
+    class _TwiceGated:
+        rule = "new_package"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal calls
+            del package, context
+            calls += 1
+            if calls == 1:
+                first_started.set()
+                await release1.wait()
+            else:
+                retry_started.set()
+                await release2.wait()
+            return [
+                Finding(
+                    rule="new_package",
+                    severity=Severity.LOW,
+                    source="test",
+                    detail="published recently",
+                    package=_PACKAGE,
+                )
+            ]
+
+    strict = Policy.model_validate({"rules": {"new_package": {"mode": "block"}}})
+    evaluator = PackageEvaluator(
+        (_TwiceGated(),),
+        Policy(),
+        EvaluationRequest(
+            revision=7,
+            revision_at_start=0,
+            get_current_revision=lambda: generation["value"],
+            get_current_policy=lambda: current["policy"],
+        ),
+    )
+
+    pending = asyncio.create_task(evaluator.evaluate_package(_PACKAGE, _CONTEXT))
+    await first_started.wait()
+    generation["value"] = 1
+    current["policy"] = strict
+    release1.set()
+    await retry_started.wait()
+    generation["value"] = 2
+    release2.set()
+
+    with pytest.raises(CacheInvalidationError):
+        await pending
+    assert calls == 2
 
 
 async def test_cached_payload_roundtrips_through_json() -> None:

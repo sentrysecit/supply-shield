@@ -13,17 +13,17 @@ _RISKY_SCRIPTS = {"preinstall", "install", "postinstall"}
 def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> tuple[dict[str, str], bool]:
     """Devuelve (scripts, sdist_only) para la versión solicitada.
 
-    Coincidencia exacta primero, equivalencia PEP 440 después.
+    La coincidencia exacta gana siempre. La equivalencia PEP 440 solo aplica a PyPI.
     Cuando un release no trae scripts, cae al fallback metadata.scripts.
     """
     if version is None:
         return metadata.scripts, False
-    # Pass 1: exact match
     for release in metadata.versions:
         if release.version == version:
             scripts = release.scripts if release.scripts is not None else metadata.scripts
             return scripts, release.sdist_only
-    # Pass 2: PEP 440 equivalence
+    if metadata.package.ecosystem != Ecosystem.PYPI:
+        return metadata.scripts, False
     try:
         target = Version(version)
     except InvalidVersion:

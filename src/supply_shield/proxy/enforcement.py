@@ -229,12 +229,17 @@ def build_evaluator(
         def current_revision() -> int:
             return holder.revision
 
+        def current_policy() -> Policy:
+            return holder.current
+
         get_current_revision: Callable[[], int] | None = current_revision
+        get_current_policy: Callable[[], Policy] | None = current_policy
     else:
         policy = Policy()
         revision = 0
         revision_at_start = 0
         get_current_revision = None
+        get_current_policy = None
     identity = getattr(state, "analyzer_identity", None)
     if isinstance(identity, str) and identity:
         revision = f"{revision}:a{identity}"
@@ -290,6 +295,7 @@ def build_evaluator(
             gate=gate if isinstance(gate, EvaluationGate) else None,
             revision_at_start=revision_at_start,
             get_current_revision=get_current_revision,
+            get_current_policy=get_current_policy,
         ),
     )
     if metadata is None and state_vars is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -301,3 +302,21 @@ async def test_corrupt_entry_is_repaired_by_the_next_commit(
     await commit(store, key, data=data)
 
     assert await read_verified(store, key, _IDENTITY) == data
+
+
+@pytest.mark.asyncio
+async def test_write_offloads_reserve_off_event_loop(store: ArtifactStore) -> None:
+    """write no ejecuta _try_reserve en el event loop: _scan no bloquea el loop."""
+    loop_ident = threading.get_ident()
+    seen: dict[str, int] = {}
+
+    class _EspiaStore(ArtifactStore):
+        def _try_reserve(self, delta: int) -> bool:
+            seen["ident"] = threading.get_ident()
+            return super()._try_reserve(delta)
+
+    espia = _EspiaStore(Settings(_env_file=None, artifacts_dir=str(store._root)))
+    key = sha256_key(b"data")
+    async with espia.open_writer(key, _IDENTITY) as writer:
+        await writer.write(b"data")
+    assert seen["ident"] != loop_ident

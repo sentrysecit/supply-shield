@@ -5,13 +5,16 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
+from uuid import UUID
 
 import httpx
 import pytest
 import redis.asyncio as redis
 from fastapi import FastAPI
+from structlog.typing import EventDict
 
-from supply_shield.api.admin import sync
+from supply_shield.api.admin.decisions import MAX_PAGE_SIZE
+from supply_shield.api.admin.sync import refresh_policy_exceptions
 from supply_shield.cache.keys import decision_cache_key
 from supply_shield.cache.redis import CacheInvalidationError, RedisCache
 from supply_shield.config import Settings
@@ -24,7 +27,13 @@ from supply_shield.core import (
     Severity,
 )
 from supply_shield.core.evaluator import PackageEvaluator
-from supply_shield.db.repository import ExceptionDraft, ExceptionRevocation, SqlAdminRepository
+from supply_shield.db.repository import (
+    ExceptionDraft,
+    ExceptionQuery,
+    ExceptionRevocation,
+    ExceptionStatus,
+    SqlAdminRepository,
+)
 from supply_shield.policy import PolicyHolder
 from supply_shield.proxy.enforcement import build_evaluator
 
@@ -159,6 +168,7 @@ def _evaluator(app: FastAPI, settings: Settings, detector: _Dual) -> PackageEval
 def _key(
     app: FastAPI, holder: PolicyHolder, settings: Settings, package: PackageRef = LODASH
 ) -> str:
+    """Clave de un evaluador construido ahora: fingerprint, analizadores, umbrales y generación."""
     identity = app.state.analyzer_identity
     revision = (
         f"{holder.fingerprint}:a{identity}"
@@ -178,12 +188,13 @@ async def _settle(detector: _Dual, calls: int) -> None:
         await asyncio.sleep(0.005)
 
 
-async def test_reload_does_not_report_success_when_invalidation_fails(
+async def test_reload_publishes_the_new_policy_even_if_invalidation_fails(  # noqa: PLR0913, PLR0917 - fixtures inyectadas por pytest
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
     holder: PolicyHolder,
     policy_file: Path,
     redis_state: _State,
+    admin_logs: list[EventDict],
 ) -> None:
     settings, cache, fake = redis_state
     detector = _Dual()
@@ -191,7 +202,8 @@ async def test_reload_does_not_report_success_when_invalidation_fails(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
-    assert await cache.get(_key(admin_app, holder, settings)) is not None
+    stale_key = _key(admin_app, holder, settings)
+    assert await cache.get(stale_key) is not None
     fingerprint = holder.fingerprint
     revision = holder.revision
 
@@ -199,11 +211,13 @@ async def test_reload_does_not_report_success_when_invalidation_fails(
     original = _read(policy_file)
     _write(policy_file, "rules:\n  vulnerability:\n    severity_threshold: high\n")
 
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(POLICY_URL)
+    response = await admin.post(POLICY_URL)
 
-    assert holder.fingerprint == fingerprint
-    assert holder.revision == revision
+    assert response.status_code == httpx.codes.OK
+    assert holder.fingerprint != fingerprint
+    assert holder.revision > revision
+    assert await cache.get(stale_key) is not None
+    assert any(entry["event"] == "admin.policy_reload_cache_clear_failed" for entry in admin_logs)
     _write(policy_file, original)
 
 
@@ -222,18 +236,21 @@ async def test_a_stale_allow_is_not_revived_after_recovery_and_a_to_b_to_a(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
+    stale_key = _key(admin_app, holder, settings)
 
     fake.fail_invalidation = True
     _write(policy_file, "rules:\n  vulnerability:\n    severity_threshold: high\n")
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(POLICY_URL)
+    published = await admin.post(POLICY_URL)
+    assert published.status_code == httpx.codes.OK
+    assert holder.fingerprint != fingerprint
+    assert await cache.get(stale_key) is not None
 
     fake.fail_invalidation = False
     _write(policy_file, original)
     recovered = await admin.post(POLICY_URL, json={})
     assert recovered.status_code == httpx.codes.OK
     assert holder.fingerprint == fingerprint
-    assert await cache.get(_key(admin_app, holder, settings)) is None
+    assert await cache.get(stale_key) is None
 
     evaluator = _evaluator(admin_app, settings, detector)
     detector.finds = True
@@ -241,11 +258,12 @@ async def test_a_stale_allow_is_not_revived_after_recovery_and_a_to_b_to_a(
     assert after.action is DecisionAction.BLOCK
 
 
-async def test_exception_create_does_not_report_success_when_cleanup_fails(
+async def test_exception_create_reports_the_saved_id_when_cleanup_fails(
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
     holder: PolicyHolder,
     redis_state: _State,
+    admin_logs: list[EventDict],
 ) -> None:
     settings, cache, fake = redis_state
     detector = _Dual()
@@ -253,17 +271,29 @@ async def test_exception_create_does_not_report_success_when_cleanup_fails(
     evaluator = _evaluator(admin_app, settings, detector)
     allow = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert allow.action is DecisionAction.ALLOW
-    assert await cache.get(_key(admin_app, holder, settings)) is not None
+    stale_key = _key(admin_app, holder, settings)
+    assert await cache.get(stale_key) is not None
 
     fake.fail_invalidation = True
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(URL, json=_body())
+    response = await admin.post(URL, json=_body())
+
+    assert response.status_code == httpx.codes.CREATED
+    exception_id = response.json()["id"]
+    assert UUID(exception_id) in holder.dynamic_exceptions
+    assert await cache.get(stale_key) is not None
+    assert any(
+        entry["event"] == "admin.exception_cache_flush_failed"
+        and entry.get("exception_id") == exception_id
+        for entry in admin_logs
+    )
 
 
-async def test_exception_revoke_does_not_report_success_when_cleanup_fails(
+async def test_exception_revoke_reports_the_revocation_when_cleanup_fails(
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
+    holder: PolicyHolder,
     redis_state: _State,
+    admin_logs: list[EventDict],
 ) -> None:
     settings, _cache, fake = redis_state
     detector = _Dual()
@@ -277,14 +307,79 @@ async def test_exception_revoke_does_not_report_success_when_cleanup_fails(
     await evaluator.evaluate_package(LODASH, FRONTEND)
 
     fake.fail_invalidation = True
-    with pytest.raises(CacheInvalidationError):
-        await admin.post(
-            f"{URL}/{created['id']}/revoke",
-            json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
-        )
+    response = await admin.post(
+        f"{URL}/{created['id']}/revoke",
+        json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
+    )
+
+    assert response.status_code == httpx.codes.OK
+    assert response.json()["status"] == "revoked"
+    assert holder.dynamic_exceptions == {}
+    assert any(entry["event"] == "admin.exception_cache_flush_failed" for entry in admin_logs)
 
 
-async def test_a_pending_evaluation_across_create_and_revoke_is_rejected(
+async def test_a_conflicting_revoke_stays_a_conflict_when_cleanup_fails(
+    admin_app: FastAPI,
+    admin: httpx.AsyncClient,
+    holder: PolicyHolder,
+    repository: SqlAdminRepository,
+    redis_state: _State,
+) -> None:
+    settings, _cache, fake = redis_state
+    detector = _Dual()
+
+    evaluator = _evaluator(admin_app, settings, detector)
+    allow = await evaluator.evaluate_package(LODASH, FRONTEND)
+    assert allow.action is DecisionAction.ALLOW
+    created = (await admin.post(URL, json=_body())).json()
+
+    await repository.revoke_exception(
+        UUID(created["id"]), ExceptionRevocation(revoked_by="otra-replica", reason="x")
+    )
+    fake.fail_invalidation = True
+
+    response = await admin.post(
+        f"{URL}/{created['id']}/revoke",
+        json={"revoked_by": "ciso", "reason": "Ya la revocó otra réplica."},
+    )
+
+    assert response.status_code == httpx.codes.CONFLICT
+    assert holder.dynamic_exceptions == {}
+
+
+async def test_a_failed_cleanup_does_not_leave_a_duplicated_active_exception(
+    admin_app: FastAPI,
+    admin: httpx.AsyncClient,
+    holder: PolicyHolder,
+    repository: SqlAdminRepository,
+    redis_state: _State,
+) -> None:
+    _settings, _cache, fake = redis_state
+    fake.fail_invalidation = True
+
+    created = await admin.post(URL, json=_body())
+    assert created.status_code == httpx.codes.CREATED
+    exception_id = created.json()["id"]
+
+    fetched = await admin.get(f"{URL}/{exception_id}")
+    assert fetched.status_code == httpx.codes.OK
+    assert fetched.json()["id"] == exception_id
+
+    revoked = await admin.post(
+        f"{URL}/{exception_id}/revoke",
+        json={"revoked_by": "ciso", "reason": "La migración ya terminó."},
+    )
+    assert revoked.status_code == httpx.codes.OK
+    assert holder.dynamic_exceptions == {}
+
+    rows = await repository.list_exceptions(
+        ExceptionQuery(today=_NOW.date(), limit=MAX_PAGE_SIZE, offset=0)
+    )
+    assert len(rows) == 1
+    assert rows[0].status(_NOW.date()) is ExceptionStatus.REVOKED
+
+
+async def test_a_pending_evaluation_across_create_and_revoke_completes_under_the_current_policy(
     admin_app: FastAPI,
     admin: httpx.AsyncClient,
     holder: PolicyHolder,
@@ -309,13 +404,16 @@ async def test_a_pending_evaluation_across_create_and_revoke_is_rejected(
     assert holder.dynamic_exceptions == {}
 
     detector.release.set()
-    with pytest.raises(CacheInvalidationError):
-        await pending
+    decision = await pending
+    assert decision.action is DecisionAction.ALLOW
+    assert detector.calls == 2
     assert await cache.get(key) is None
 
     evaluator = _evaluator(admin_app, settings, detector)
     after = await evaluator.evaluate_package(LODASH, FRONTEND)
     assert after.action is DecisionAction.ALLOW
+    assert detector.calls == 2
+    assert await cache.get(_key(admin_app, holder, settings)) is not None
 
 
 async def test_equal_configurations_share_one_cached_decision(
@@ -403,4 +501,4 @@ async def test_replica_sync_does_not_report_success_when_cleanup_fails(
     fake.fail_invalidation = True
 
     with pytest.raises(CacheInvalidationError):
-        await sync.refresh_policy_exceptions(holder, repository, today=_NOW.date(), app=admin_app)
+        await refresh_policy_exceptions(holder, repository, today=_NOW.date(), app=admin_app)
