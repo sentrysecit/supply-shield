@@ -16,3 +16,7 @@ services:
       SUPPLY_SHIELD_RATE_LIMIT_PER_MINUTE: "1000000"
       SUPPLY_SHIELD_CACHE_MAX_ENTRIES: "200000"
       SUPPLY_SHIELD_REQUEST_TIMEOUT_SECONDS: "300"
+      # Una corrida caliente dura calentamiento + --duration + --stop-timeout (180 s), más que
+      # los 300 s de fábrica: con TTL corto la fila caliente mediría reevaluaciones.
+      SUPPLY_SHIELD_CACHE_METADATA_TTL_SECONDS: "3600"
+      SUPPLY_SHIELD_CACHE_DECISIONS_TTL_SECONDS: "3600"

@@ -1,1 +1,5 @@
 Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:npm:failed,InstallFailedError('GreenletExit()'),2,2026-12-08T22:36:33Z,2026-12-08T22:36:33Z
+INSTALL,install:npm:failed,InstallFailedError('react@19.3.1: HTTP 403 con 327 bytes en npm:artifact'),4,2026-12-08T22:35:17Z,2026-12-08T22:35:17Z
+GET,npm:artifact,HTTPError('403 Client Error: Forbidden for url: npm:artifact'),4,2026-12-08T22:35:17Z,2026-12-08T22:35:17Z
+INSTALL,install:npm:failed,InstallFailedError('react@19.3.1: react@19.3.1'),4,2026-12-08T22:35:01Z,2026-12-08T22:35:10Z

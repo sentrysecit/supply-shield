@@ -1,5 +1,11 @@
 {
   "status": "completo",
+  "config": {
+    "duration": 60,
+    "target": "http://localhost:8000",
+    "stop_timeout": 180,
+    "lockfile_sha256": "e0411963feedbd75e04cb531ed9da67329493a4a7c2bfa09b7ee47b4ef6344be"
+  },
   "runs": [
     {
       "ecosystem": "npm",

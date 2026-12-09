@@ -1,2 +1,1 @@
 Method,Name,Error,Occurrences,First Seen,Last Seen
-GET,pypi:metadata,"gaierror(11001, 'getaddrinfo failed')",13988,2026-12-07T20:03:47Z,2026-12-07T20:04:42Z

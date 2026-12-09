@@ -47,10 +47,11 @@ TOKEN = "secret-token-xyz"  # noqa: S105 - token de prueba
 SETTINGS = ContainerSettings(
     artifacts_dir=".artifacts",
     proxy_base_url=PROXY,
-    metadata_ttl=300,
-    decisions_ttl=300,
+    metadata_ttl=3600,  # Los de bench/compose.override.yml.
+    decisions_ttl=3600,
     rate_limit=BENCH_RATE_LIMIT,
 )
+FACTORY_TTL = ContainerSettings(".artifacts", PROXY, 300, 300, BENCH_RATE_LIMIT)
 LOCKFILE = load_lockfile(run.LOCKFILE)
 FLUSH = [*COMPOSE, "exec", "-T", "redis", "redis-cli", "FLUSHDB"]
 UP = [*COMPOSE, "up", "-d", "--no-deps", "--force-recreate", "app"]
@@ -244,8 +245,14 @@ def test_slow_warmup_is_fine_while_the_cache_outlives_the_run() -> None:
 
 
 def test_warmup_aborts_when_the_cache_would_expire_mid_run() -> None:
+    """Las instalaciones siguen hasta --stop-timeout después de la duración: también cuentan."""
     with pytest.raises(RuntimeError, match="TTL"):
-        check_warmup(SETTINGS, 250, 60)
+        check_warmup(FACTORY_TTL, 97, 60)  # 97 + 60 + 180 > 300
+
+
+def test_ttl_check_counts_the_stop_timeout() -> None:
+    with pytest.raises(ValueError, match="TTL"):
+        check_ttl(FACTORY_TTL, 61)  # 60 + 61 + 180 > 300
 
 
 def test_warmup_budget_fits_a_measured_warm_npm_install() -> None:
@@ -693,6 +700,16 @@ def test_full_bench_writes_report(
     assert manifest["status"] == "completo"
     assert len(manifest["runs"]) == 6
     assert warmups == ["npm,pypi", "npm", "pypi"]
+    # Cada corrida caliente parte de una caché recién vaciada: la edad de sus entradas
+    # queda acotada por el calentamiento, no por lo que dejó la corrida fría anterior.
+    locust_seen = 0
+    for index, call in enumerate(recorder.calls):
+        if "locust" in call and "warm" in Path(call[call.index("--csv") + 1]).name:
+            since_last = recorder.calls[locust_seen:index]
+            assert FLUSH in since_last
+            assert UP in since_last
+        if "locust" in call:
+            locust_seen = index
     # Cada corrida fría va precedida de su preparación.
     for index, call in enumerate(recorder.calls):
         if "--one-shot" in call:
@@ -760,6 +777,35 @@ def test_resume_skips_runs_already_in_the_manifest(
     assert manifest["status"] == "completo"
     assert len(manifest["runs"]) == 6
     assert results.exists()
+
+
+@pytest.mark.respx(assert_all_called=False)
+def test_resume_rejects_runs_measured_with_another_configuration(
+    tmp_path: Path, http: httpx.Client, respx_mock: respx.MockRouter
+) -> None:
+    """Reanudar con otra duración atribuiría la configuración nueva a datos viejos."""
+    _mock_proxy(respx_mock)
+    calls = {"n": 0}
+
+    def _interrupt(args: Sequence[str]) -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise KeyboardInterrupt
+        _write_fake_csv(args)
+
+    with pytest.raises(KeyboardInterrupt):
+        _bench(tmp_path, http, Recorder(on_locust=_interrupt))
+    with pytest.raises(RuntimeError, match="configuración"):
+        _bench(tmp_path, http, Recorder(on_locust=_write_fake_csv), "--resume", "--duration", "30")
+
+
+def test_manifest_records_the_measured_configuration(tmp_path: Path) -> None:
+    args = _args(tmp_path)
+    config = run.run_fingerprint(args)
+    assert config["duration"] == 60
+    assert config["target"] == PROXY
+    assert config["stop_timeout"] == run.STOP_TIMEOUT_SECONDS
+    assert len(str(config["lockfile_sha256"])) == 64
 
 
 def test_resume_without_manifest_starts_from_scratch(tmp_path: Path) -> None:

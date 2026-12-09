@@ -10,6 +10,7 @@ Uso (el token va solo por el entorno, nunca en la línea de comandos):
 """
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess  # nosec B404 - comandos fijos en lista, sin shell
@@ -301,10 +302,11 @@ def check_rate_limit(settings: ContainerSettings) -> None:
 def check_ttl(settings: ContainerSettings, duration: int) -> None:
     """H5: la caché caliente no puede caducar durante la medición."""
     ttl = min(settings.metadata_ttl, settings.decisions_ttl)
-    if WARMUP_BUDGET_SECONDS + duration > ttl:
+    if WARMUP_BUDGET_SECONDS + duration + STOP_TIMEOUT_SECONDS > ttl:
         msg = (
-            f"calentamiento ({WARMUP_BUDGET_SECONDS} s) + duración ({duration} s) supera el TTL "
-            f"de la caché ({ttl} s): la caché caducaría a mitad de la corrida"
+            f"calentamiento ({WARMUP_BUDGET_SECONDS} s) + duración ({duration} s) + stop-timeout "
+            f"({STOP_TIMEOUT_SECONDS} s) supera el TTL de la caché ({ttl} s): la caché "
+            "caducaría a mitad de la corrida"
         )
         raise ValueError(msg)
 
@@ -312,10 +314,11 @@ def check_ttl(settings: ContainerSettings, duration: int) -> None:
 def check_warmup(settings: ContainerSettings, elapsed: float, duration: int) -> None:
     """H5 con el calentamiento real: la caché caliente no puede caducar durante la medición."""
     ttl = min(settings.metadata_ttl, settings.decisions_ttl)
-    if elapsed + duration > ttl:
+    # La caché se vació justo antes del calentamiento: ninguna entrada es más vieja que él.
+    if elapsed + duration + STOP_TIMEOUT_SECONDS > ttl:
         msg = (
-            f"el calentamiento tardó {elapsed:.0f} s y con la duración ({duration} s) supera "
-            f"el TTL de la caché ({ttl} s)"
+            f"el calentamiento tardó {elapsed:.0f} s y con la duración ({duration} s) y el "
+            f"stop-timeout ({STOP_TIMEOUT_SECONDS} s) supera el TTL de la caché ({ttl} s)"
         )
         raise RuntimeError(msg)
 
@@ -431,7 +434,33 @@ def report_config(
     return config
 
 
-def _write_manifest(output_dir: Path, status: str, runs: Sequence[Run]) -> None:
+def run_fingerprint(args: argparse.Namespace) -> dict[str, object]:
+    """Lo que hace comparables dos corridas: ``--resume`` no mezcla configuraciones."""
+    return {
+        "duration": args.duration,
+        "target": args.target,
+        "stop_timeout": STOP_TIMEOUT_SECONDS,
+        "lockfile_sha256": hashlib.sha256(LOCKFILE.read_bytes()).hexdigest(),
+    }
+
+
+def check_resumable(output_dir: Path, config: Mapping[str, object]) -> None:
+    """Rechaza reanudar sobre corridas medidas con otra configuración."""
+    path = output_dir / report.MANIFEST
+    if not path.is_file():
+        return
+    previous = json.loads(path.read_text(encoding="utf-8")).get("config")
+    if previous != config:
+        msg = (
+            f"las corridas de {output_dir} se midieron con otra configuración ({previous}); "
+            "usa otro --output-dir o quita --resume"
+        )
+        raise RuntimeError(msg)
+
+
+def _write_manifest(
+    output_dir: Path, status: str, runs: Sequence[Run], config: Mapping[str, object]
+) -> None:
     entries = [
         {
             "ecosystem": run.ecosystem,
@@ -445,7 +474,7 @@ def _write_manifest(output_dir: Path, status: str, runs: Sequence[Run]) -> None:
     ]
     report.write_atomic(
         output_dir / report.MANIFEST,
-        json.dumps({"status": status, "runs": entries}, indent=2) + "\n",
+        json.dumps({"status": status, "config": config, "runs": entries}, indent=2) + "\n",
     )
 
 
@@ -484,16 +513,19 @@ def run_bench(  # noqa: PLR0913 - dependencias explícitas para probar sin Docke
     output_dir: Path = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     matrix = build_matrix(args.users, args.repeat, skip_direct=args.skip_direct)
+    fingerprint = run_fingerprint(args)
+    if args.resume:
+        check_resumable(output_dir, fingerprint)
     skip = measured_runs(output_dir) if args.resume else set()
     done: list[Run] = [run for run in matrix if run.prefix in skip]
-    _write_manifest(output_dir, "incompleto", done)
+    _write_manifest(output_dir, "incompleto", done, fingerprint)
     for run in matrix:
         if run.prefix in skip:
             continue
-        if run.cache == "cold":
+        if run.cache in {"cold", "warm"}:
             prepare_cold(execute, settings, lambda: wait_ready(client, execute, args.target, token))
             verify_cold(execute, settings)
-        elif run.cache == "warm":
+        if run.cache == "warm":
             elapsed = preflight(
                 client, {run.ecosystem: lockfile[run.ecosystem]}, args.target, token
             )
@@ -506,8 +538,8 @@ def run_bench(  # noqa: PLR0913 - dependencias explícitas para probar sin Docke
         )
         assert_no_secret(output_dir.glob(f"{run.prefix}_*"), token)
         done.append(run)
-        _write_manifest(output_dir, "incompleto", done)
-    _write_manifest(output_dir, "completo", done)
+        _write_manifest(output_dir, "incompleto", done, fingerprint)
+    _write_manifest(output_dir, "completo", done, fingerprint)
 
     config = report_config(args, settings, lockfile)
     report.generate(output_dir, results_md, collect_environment(), config, now)

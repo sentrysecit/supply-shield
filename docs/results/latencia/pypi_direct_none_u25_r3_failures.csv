@@ -1,1 +1,12 @@
 Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:pypi:failed,InstallFailedError('idna@3.20: HTTP 0 con 0 bytes en pypi:metadata'),1,2026-12-08T23:51:02Z,2026-12-08T23:51:02Z
+INSTALL,install:pypi:failed,InstallFailedError('urllib3@2.8.0: HTTP 0 con 0 bytes en pypi:artifact'),10,2026-12-08T23:51:02Z,2026-12-08T23:51:02Z
+GET,pypi:artifact,"OSError(10065, '[WinError 10065] Se ha intentado una operación de socket en un host no accesible.')",1,2026-12-08T23:51:24Z,2026-12-08T23:51:24Z
+GET,pypi:metadata,"ChunkedEncodingError(ProtocolError(""Connection broken: ConnectionResetError(10054, 'Se ha forzado la interrupción de una conexión existente por el host remoto', None, 10054, None)"", ConnectionResetError(10054, 'Se ha forzado la interrupción de una conexión existente por el host remoto', None, 10054, None)))",7,2026-12-08T23:51:02Z,2026-12-08T23:51:02Z
+INSTALL,install:pypi:failed,InstallFailedError('requests@2.34.2: HTTP 0 con 0 bytes en pypi:metadata'),11447,2026-12-08T23:51:02Z,2026-12-08T23:51:27Z
+GET,pypi:metadata,"gaierror(11001, 'getaddrinfo failed')",11443,2026-12-08T23:51:15Z,2026-12-08T23:51:27Z
+INSTALL,install:pypi:failed,InstallFailedError('requests@2.34.2: HTTP 0 con 0 bytes en pypi:artifact'),6,2026-12-08T23:51:02Z,2026-12-08T23:51:24Z
+GET,pypi:artifact,"ConnectionResetError(10054, 'Se ha forzado la interrupción de una conexión existente por el host remoto', None, 10054, None)",1,2026-12-08T23:51:02Z,2026-12-08T23:51:02Z
+GET,pypi:metadata,"ConnectionResetError(10054, 'Se ha forzado la interrupción de una conexión existente por el host remoto', None, 10054, None)",2,2026-12-08T23:51:02Z,2026-12-08T23:51:02Z
+GET,pypi:artifact,"ChunkedEncodingError(ProtocolError(""Connection broken: ConnectionResetError(10054, 'Se ha forzado la interrupción de una conexión existente por el host remoto', None, 10054, None)"", ConnectionResetError(10054, 'Se ha forzado la interrupción de una conexión existente por el host remoto', None, 10054, None)))",14,2026-12-08T23:51:02Z,2026-12-08T23:51:02Z
+INSTALL,install:pypi:failed,InstallFailedError('urllib3@2.8.0: HTTP 0 con 0 bytes en pypi:metadata'),4,2026-12-08T23:51:02Z,2026-12-08T23:51:02Z

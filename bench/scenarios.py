@@ -230,7 +230,9 @@ class Response(Protocol):
     def status_code(self) -> int: ...
 
     @property
-    def content(self) -> bytes: ...
+    def content(self) -> bytes | None:
+        """``None`` cuando la conexión falló (Locust devuelve estado 0 sin cuerpo)."""
+        ...
 
     @property
     def headers(self) -> Mapping[str, str]: ...
@@ -252,15 +254,16 @@ class _StepError(Exception):
     """Un paso de la instalación no devolvió lo esperado."""
 
 
-def _download(fetch: Fetch, url: str, name: str, headers: dict[str, str]) -> Response:
+def _download(fetch: Fetch, url: str, name: str, headers: dict[str, str]) -> tuple[Response, bytes]:
     response = fetch(url, name, headers)
-    if response.status_code != 200 or not response.content:  # noqa: PLR2004 - solo 200 cuenta
-        msg = f"HTTP {response.status_code} con {len(response.content)} bytes en {name}"
+    body = response.content or b""
+    if response.status_code != 200 or not body:  # noqa: PLR2004 - solo 200 cuenta
+        msg = f"HTTP {response.status_code} con {len(body)} bytes en {name}"
         raise _StepError(msg)
-    return response
+    return response, body
 
 
-def _check_artifact(response: Response) -> None:
+def _check_artifact(response: Response, body: bytes) -> None:
     content_type = response.headers.get("Content-Type", "")
     if content_type.startswith(_ERROR_TYPES):
         msg = f"el artefacto llegó como {content_type}"
@@ -268,8 +271,8 @@ def _check_artifact(response: Response) -> None:
     length = response.headers.get("Content-Length")
     # Con Content-Encoding el cliente ya descomprimió: la longitud no es comparable.
     compressed = "Content-Encoding" in response.headers
-    if length and not compressed and int(length) != len(response.content):
-        msg = f"cuerpo incompleto: {len(response.content)} de {length} bytes (Content-Length)"
+    if length and not compressed and int(length) != len(body):
+        msg = f"cuerpo incompleto: {len(body)} de {length} bytes (Content-Length)"
         raise _StepError(msg)
 
 
@@ -291,10 +294,10 @@ def install(
         headers = request_headers(package.ecosystem, token)
         url = metadata_url(package, proxy)
         try:
-            metadata = _download(fetch, url, f"{package.ecosystem}:metadata", headers)
-            artifact = artifact_url(package, metadata.content, url, proxy)
-            response = _download(fetch, artifact, f"{package.ecosystem}:artifact", headers)
-            _check_artifact(response)
+            _, metadata = _download(fetch, url, f"{package.ecosystem}:metadata", headers)
+            artifact = artifact_url(package, metadata, url, proxy)
+            response, body = _download(fetch, artifact, f"{package.ecosystem}:artifact", headers)
+            _check_artifact(response, body)
         except (_StepError, LookupError, ValueError) as error:
             return InstallResult(False, (clock() - start) * 1000, f"{package.spec}: {error}")
     return InstallResult(True, (clock() - start) * 1000, None)

@@ -1,1 +1,5 @@
 Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:npm:failed,InstallFailedError('express@5.3.0: HTTP 403 con 328 bytes en npm:artifact'),2,2026-12-08T22:21:07Z,2026-12-08T22:21:08Z
+INSTALL,install:npm:failed,InstallFailedError('react@19.3.1: HTTP 403 con 327 bytes en npm:artifact'),1,2026-12-08T22:22:38Z,2026-12-08T22:22:38Z
+GET,npm:artifact,HTTPError('403 Client Error: Forbidden for url: npm:artifact'),3,2026-12-08T22:21:07Z,2026-12-08T22:22:38Z
+INSTALL,install:npm:failed,InstallFailedError('react@19.3.1: react@19.3.1'),1,2026-12-08T22:22:31Z,2026-12-08T22:22:31Z

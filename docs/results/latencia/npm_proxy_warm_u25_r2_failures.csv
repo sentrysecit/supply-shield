@@ -1,5 +1,7 @@
 Method,Name,Error,Occurrences,First Seen,Last Seen
-INSTALL,install:npm:failed,InstallFailedError('express@5.3.0: HTTP 502 con 32 bytes en npm:artifact'),25,2026-12-07T19:53:12Z,2026-12-07T19:54:16Z
-INSTALL,install:npm:failed,InstallFailedError('express@5.3.0: HTTP 502 con 32 bytes en npm:metadata'),1,2026-12-07T19:54:12Z,2026-12-07T19:54:12Z
-GET,npm:metadata,HTTPError('502 Server Error: Bad Gateway for url: npm:metadata'),1,2026-12-07T19:54:12Z,2026-12-07T19:54:12Z
-GET,npm:artifact,HTTPError('502 Server Error: Bad Gateway for url: npm:artifact'),25,2026-12-07T19:53:12Z,2026-12-07T19:54:16Z
+INSTALL,install:npm:failed,InstallFailedError('express@5.3.0: HTTP 403 con 328 bytes en npm:artifact'),9,2026-12-08T22:55:24Z,2026-12-08T22:55:57Z
+INSTALL,install:npm:failed,InstallFailedError('GreenletExit()'),18,2026-12-08T22:58:59Z,2026-12-08T22:58:59Z
+INSTALL,install:npm:failed,InstallFailedError('@types/node@26.6.6: @types/node@26.6.6'),3,2026-12-08T22:56:34Z,2026-12-08T22:56:48Z
+INSTALL,install:npm:failed,InstallFailedError('express@5.3.0: express@5.3.0'),12,2026-12-08T22:55:23Z,2026-12-08T22:56:04Z
+GET,npm:artifact,HTTPError('403 Client Error: Forbidden for url: npm:artifact'),10,2026-12-08T22:55:24Z,2026-12-08T22:58:45Z
+INSTALL,install:npm:failed,InstallFailedError('@types/node@26.6.6: HTTP 403 con 335 bytes en npm:artifact'),1,2026-12-08T22:58:45Z,2026-12-08T22:58:45Z

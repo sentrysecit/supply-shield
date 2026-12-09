@@ -113,6 +113,53 @@ out["calls"] = calls
     assert out["calls"] == [[npm_count, "http://localhost:8000", "tok"]] * 3
 
 
+def test_install_that_raises_is_recorded_as_failed_and_one_shot_still_stops() -> None:
+    """Una excepción inesperada no puede hacer desaparecer la instalación del informe."""
+    out = _run(
+        """
+def broken_install(packages, fetch, proxy, token, **kwargs):
+    raise TypeError("object of type 'NoneType' has no len()")
+locustfile.scenarios.install = broken_install
+options = argparse.Namespace(target="direct", project_token="", one_shot=True)
+env = Environment(user_classes=[locustfile.NpmInstallUser], events=events,
+                  host="https://registry.npmjs.org", parsed_options=options)
+runner = env.create_local_runner()
+start = time.monotonic()
+runner.start(2, spawn_rate=100)
+runner.greenlet.join(timeout=15)
+out["elapsed"] = time.monotonic() - start
+out["ok"] = env.stats.get("install:npm", "INSTALL").num_requests
+out["failed"] = env.stats.get("install:npm:failed", "INSTALL").num_requests
+"""
+    )
+    assert out["ok"] == 0
+    assert out["failed"] == 2
+    assert out["elapsed"] < 10
+
+
+def test_install_cancelled_at_stop_is_recorded_as_failed() -> None:
+    """Locust mata al usuario que sigue instalando al agotar --stop-timeout: cuenta como fallo."""
+    out = _run(
+        """
+import gevent
+def slow_install(packages, fetch, proxy, token, **kwargs):
+    gevent.sleep(60)
+locustfile.scenarios.install = slow_install
+options = argparse.Namespace(target="direct", project_token="", one_shot=False)
+env = Environment(user_classes=[locustfile.NpmInstallUser], events=events,
+                  host="https://registry.npmjs.org", parsed_options=options)
+runner = env.create_local_runner()
+runner.start(3, spawn_rate=100)
+gevent.sleep(1)
+runner.quit()
+out["ok"] = env.stats.get("install:npm", "INSTALL").num_requests
+out["failed"] = env.stats.get("install:npm:failed", "INSTALL").num_requests
+"""
+    )
+    assert out["ok"] == 0
+    assert out["failed"] == 3
+
+
 def test_direct_target_sends_no_token() -> None:
     """HU-1 cr1: con destino direct el usuario no pasa proxy ni token a ``install``."""
     out = _run(

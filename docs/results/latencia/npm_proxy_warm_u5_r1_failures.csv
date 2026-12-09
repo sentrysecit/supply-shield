@@ -1,1 +1,2 @@
 Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:npm:failed,InstallFailedError('GreenletExit()'),5,2026-12-08T21:27:41Z,2026-12-08T21:27:41Z

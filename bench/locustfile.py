@@ -8,6 +8,7 @@ percentiles (H1). Destino y token llegan por opciones de Locust (``--target``,
 Importar este módulo aplica el *monkey-patch* de gevent: no lo importes desde pytest (H7).
 """
 
+import time
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -76,7 +77,20 @@ class _InstallUser(HttpUser):
         options = self.environment.parsed_options
         proxy = self.host if options.target == "proxy" else None
         token = options.project_token if proxy else None
-        result = scenarios.install(LOCKFILE[self.ecosystem], make_fetch(self.client), proxy, token)
+        start = time.perf_counter()
+        try:
+            result = scenarios.install(
+                LOCKFILE[self.ecosystem], make_fetch(self.client), proxy, token
+            )
+        except BaseException as error:
+            # Incluye GreenletExit: Locust mata al usuario que agota --stop-timeout. Sin esto
+            # la instalación más lenta desaparecería del informe en vez de contar como fallo.
+            elapsed = (time.perf_counter() - start) * 1000
+            failed = InstallResult(ok=False, elapsed_ms=elapsed, error=repr(error))
+            report_install(self.environment, self.ecosystem, failed)
+            if options.one_shot and isinstance(error, Exception):
+                self._stop_after_one()
+            raise
         report_install(self.environment, self.ecosystem, result)
         if options.one_shot:
             self._stop_after_one()

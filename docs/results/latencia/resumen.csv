@@ -1,25 +1,25 @@
 ecosystem,target,cache,users,p50_ms,p95_ms,p99_ms,n,failure_pct,invalid
-npm,direct,none,1,1000.0,4800.0,6800.0,107,0.0,
-npm,proxy,cold,1,21844.0,21844.0,21844.0,3,0.0,
-npm,proxy,warm,1,17500.0,19719.0,19719.0,8,42.857142857142854,"inválida: repetición 3 de 3 (100,0 %)"
-pypi,direct,none,1,710.0,920.0,1276.0,386,0.0,
-pypi,proxy,cold,1,7354.0,7354.0,7354.0,3,0.0,
-pypi,proxy,warm,1,6800.0,10000.0,10000.0,21,0.0,
-npm,direct,none,5,1300.0,2000.0,2400.0,450,0.0,
-npm,proxy,cold,5,38160.0,38807.0,38807.0,15,0.0,
-npm,proxy,warm,5,45000.0,48681.0,48681.0,25,0.0,
-pypi,direct,none,5,480.0,790.0,1000.0,1259,0.0,
-pypi,proxy,cold,5,23904.0,23904.0,23904.0,15,0.0,
-pypi,proxy,warm,5,17000.0,40573.0,40573.0,120,0.0,
-npm,direct,none,10,2100.0,9400.0,16000.0,476,0.0,
-npm,proxy,cold,10,64500.0,70221.5,70221.5,20,4.761904761904762,"inválida: repetición 3 de 3 (100,0 %)"
-npm,proxy,warm,10,78000.0,88000.0,88000.0,34,0.0,
-pypi,direct,none,10,610.0,820.0,1000.0,2925,0.0,
-pypi,proxy,cold,10,32000.0,34000.0,34000.0,30,0.0,
-pypi,proxy,warm,10,33000.0,36939.0,36939.0,60,0.0,
-npm,direct,none,25,4800.0,7300.0,8900.0,924,0.0,
-npm,proxy,cold,25,173500.0,178905.0,178905.0,48,15.789473684210526,"inválida: repetición 1 de 3 (100,0 %)"
-npm,proxy,warm,25,204000.0,225000.0,225367.5,44,37.142857142857146,"inválida: repetición 2 de 3 (100,0 %)"
-pypi,direct,none,25,1000.0,1500.0,3800.0,3164,0.0,
-pypi,proxy,cold,25,90000.0,90899.0,90899.0,75,0.0,
-pypi,proxy,warm,25,87000.0,88000.0,88000.0,75,0.0,
+npm,direct,none,1,13000.0,17000.0,17000.0,16,0.0,
+npm,proxy,cold,1,45101.0,45101.0,45101.0,3,0.0,
+npm,proxy,warm,1,57000.0,57000.0,57000.0,6,0.0,
+pypi,direct,none,1,8000.0,12000.0,12000.0,39,0.0,
+pypi,proxy,cold,1,27809.0,27809.0,27809.0,3,0.0,
+pypi,proxy,warm,1,20000.0,21000.0,21000.0,10,0.0,
+npm,direct,none,5,35000.0,60504.0,60504.0,30,0.0,
+npm,proxy,cold,5,114878.0,117378.0,117378.0,6,60.0,"inválida: repetición 1 de 3 (100,0 %)"
+npm,proxy,warm,5,117500.0,118000.0,118000.0,6,70.0,"inválida: repetición 1 de 3 (100,0 %)"
+pypi,direct,none,5,6500.0,9700.0,11838.0,138,0.0,
+pypi,proxy,cold,5,36000.0,51504.0,51504.0,13,13.333333333333334,"inválida: repetición 2 de 3 (40,0 %)"
+pypi,proxy,warm,5,49000.0,52686.0,52686.0,25,3.8461538461538463,"inválida: repetición 1 de 3 (16,7 %)"
+npm,direct,none,10,70000.0,98000.0,98000.0,37,0.0,
+npm,proxy,cold,10,138000.0,153107.5,153107.5,9,70.0,"inválida: repetición 1 de 3 (40,0 %)"
+npm,proxy,warm,10,176000.0,188000.0,188000.0,18,63.265306122448976,"inválida: repetición 1 de 3 (73,7 %)"
+pypi,direct,none,10,12000.0,15919.0,17936.0,150,0.6622516556291391,"inválida: repetición 2 de 3 (1,9 %)"
+pypi,proxy,cold,10,63712.0,63712.0,63712.0,30,0.0,
+pypi,proxy,warm,10,137000.0,137000.0,137000.0,26,21.21212121212121,"inválida: repetición 1 de 3 (23,1 %)"
+npm,direct,none,25,149000.0,195000.0,222811.0,75,0.0,
+npm,proxy,cold,25,,,,0,100.0,"inválida: repetición 1 de 3 (100,0 %)"
+npm,proxy,warm,25,,,,0,100.0,"inválida: repetición 1 de 3 (100,0 %)"
+pypi,direct,none,25,46500.0,71500.0,79827.0,83,99.28157188609019,"inválida: repetición 1 de 3 (2,2 %)"
+pypi,proxy,cold,25,167990.0,167990.0,167990.0,10,86.66666666666667,"inválida: repetición 1 de 3 (96,0 %)"
+pypi,proxy,warm,25,234000.0,234000.0,234000.0,36,52.0,"inválida: repetición 1 de 3 (84,0 %)"

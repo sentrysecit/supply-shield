@@ -300,7 +300,7 @@ class FakeResponse:
     """Respuesta mínima con la forma que usa ``install``."""
 
     status_code: int = 200
-    content: bytes = b"x"
+    content: bytes | None = b"x"
     headers: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -437,6 +437,19 @@ def test_install_stops_at_first_failed_step() -> None:
     fetch = FakeFetch(routes, clock, cost=0.0)
     install((LODASH, CHALK), fetch, None, None, clock=clock)
     assert len(fetch.calls) == 1
+
+
+@pytest.mark.parametrize("step", ["metadata", "artifact"])
+def test_transport_failure_without_body_is_a_failed_install(step: str) -> None:
+    """Locust devuelve estado 0 y ``content=None`` si la conexión falla (DNS, reset)."""
+    routes = _npm_routes(None)
+    tarball = "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"
+    url = metadata_url(LODASH, None) if step == "metadata" else tarball
+    routes[url] = FakeResponse(status_code=0, content=None)
+    clock = FakeClock()
+    result = install((LODASH,), FakeFetch(routes, clock, cost=0.0), None, None, clock=clock)
+    assert not result.ok
+    assert result.error == f"lodash@4.17.21: HTTP 0 con 0 bytes en npm:{step}"
 
 
 def test_event_names_keep_failures_apart() -> None:

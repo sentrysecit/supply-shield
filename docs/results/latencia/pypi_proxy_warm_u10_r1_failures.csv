@@ -1,1 +1,2 @@
 Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:pypi:failed,InstallFailedError('requests@2.34.2: requests@2.34.2'),3,2026-12-08T21:45:35Z,2026-12-08T21:45:36Z
