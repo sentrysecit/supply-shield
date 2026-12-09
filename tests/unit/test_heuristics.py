@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -8,10 +9,20 @@ from supply_shield.analyzers.heuristics import (
     NewPackageAnalyzer,
 )
 from supply_shield.config import Settings
-from supply_shield.core import Ecosystem, Finding, PackageRef, RequestContext, Severity
+from supply_shield.core import (
+    DecisionAction,
+    Ecosystem,
+    Finding,
+    PackageRef,
+    RequestContext,
+    Severity,
+)
 from supply_shield.core.maintainer import Maintainer
 from supply_shield.core.package_release import PackageRelease
 from supply_shield.core.upstream_metadata import UpstreamMetadata
+from supply_shield.policy import evaluate, load_policy
+
+_REPO_POLICY = Path(__file__).resolve().parents[2] / "config" / "policy.yaml"
 
 _SETTINGS = Settings(_env_file=None)
 _CONTEXT = RequestContext(project="demo", build_id="build-1")
@@ -186,6 +197,145 @@ async def test_install_scripts_allows_pypi_without_scripts() -> None:
     findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
 
     assert findings == []
+
+
+async def test_install_scripts_flags_pypi_sdist_only_release() -> None:
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "requests",
+        "1.0",
+        datetime.now(UTC),
+        versions=[PackageRelease(version="1.0", sdist_only=True)],
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "requests", "1.0")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.MEDIUM]
+    assert findings[0].detail == "PyPI release offers only an sdist"
+
+
+async def test_install_scripts_flags_pypi_sdist_only_release_version_equivalence() -> None:
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "requests",
+        "1.0",
+        datetime.now(UTC),
+        versions=[PackageRelease(version="1.0", sdist_only=True)],
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "requests", "1.0.0")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.MEDIUM]
+    assert findings[0].detail == "PyPI release offers only an sdist"
+
+
+async def test_install_scripts_allows_pypi_wheel_and_sdist_release() -> None:
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "requests",
+        "2.0",
+        datetime.now(UTC),
+        versions=[PackageRelease(version="2.0")],
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "requests", "2.0")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert findings == []
+
+
+async def test_install_scripts_exact_match_before_pep440_equivalence() -> None:
+    """1.0 sdist-only + 1.0.0 wheel: pedir 1.0.0 no debe ser falso positivo."""
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0", published_at=published, sdist_only=True),
+        PackageRelease(version="1.0.0", published_at=published, sdist_only=False),
+    ]
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "demo-pkg",
+        "1.0.0",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "demo-pkg", "1.0.0")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert findings == []
+
+
+async def test_install_scripts_npm_exact_match_before_pep440() -> None:
+    """Versiones npm prerelease equivalentes por PEP 440: exact match gana."""
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0.0-alpha", published_at=published, scripts={}),
+        PackageRelease(
+            version="1.0.0a1",
+            published_at=published,
+            scripts={"postinstall": "node script.js"},
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "demo-pkg",
+        "1.0.0-alpha",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.NPM, "demo-pkg", "1.0.0-alpha")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert findings == []
+
+
+async def test_install_scripts_release_without_scripts_falls_back_to_package_level() -> None:
+    """Un release sin scripts (None) cae al fallback metadata.scripts del paquete."""
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0.0", published_at=published),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "demo-pkg",
+        "1.0.0",
+        published,
+        versions=versions,
+        scripts={"install": "node script.js"},
+    )
+    package = PackageRef.of(Ecosystem.NPM, "demo-pkg", "1.0.0")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.CRITICAL]
+
+
+async def test_install_scripts_allows_pypi_unknown_version() -> None:
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "requests",
+        "1.0",
+        datetime.now(UTC),
+        versions=[PackageRelease(version="1.0", sdist_only=True)],
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "requests", "9.9.9")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert findings == []
+
+
+async def test_policy_does_not_block_pypi_sdist_only_finding() -> None:
+    policy = load_policy(_REPO_POLICY)
+    finding = Finding(
+        rule="install_scripts",
+        severity=Severity.MEDIUM,
+        source="heuristics",
+        detail="PyPI release offers only an sdist",
+        package=PackageRef.of(Ecosystem.PYPI, "requests", "1.0"),
+    )
+    decision = evaluate([finding], _CONTEXT, policy)
+
+    assert decision.action is DecisionAction.WARN
 
 
 async def test_new_package_flags_young_package_with_few_versions() -> None:

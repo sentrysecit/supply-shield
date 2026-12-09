@@ -1,11 +1,41 @@
 from __future__ import annotations
 
+from packaging.version import InvalidVersion, Version
+
 from supply_shield.config import Settings
 from supply_shield.core import Ecosystem, Finding, PackageRef, RequestContext, Severity
 from supply_shield.core.upstream_metadata import UpstreamMetadata
 from supply_shield.policy.rules import Rule
 
 _RISKY_SCRIPTS = {"preinstall", "install", "postinstall"}
+
+
+def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> tuple[dict[str, str], bool]:
+    """Devuelve (scripts, sdist_only) para la versión solicitada.
+
+    Coincidencia exacta primero, equivalencia PEP 440 después.
+    Cuando un release no trae scripts, cae al fallback metadata.scripts.
+    """
+    if version is None:
+        return metadata.scripts, False
+    # Pass 1: exact match
+    for release in metadata.versions:
+        if release.version == version:
+            scripts = release.scripts if release.scripts is not None else metadata.scripts
+            return scripts, release.sdist_only
+    # Pass 2: PEP 440 equivalence
+    try:
+        target = Version(version)
+    except InvalidVersion:
+        return metadata.scripts, False
+    for release in metadata.versions:
+        try:
+            if Version(release.version) == target:
+                scripts = release.scripts if release.scripts is not None else metadata.scripts
+                return scripts, release.sdist_only
+        except InvalidVersion:
+            continue
+    return metadata.scripts, False
 
 
 class InstallScriptsAnalyzer:
@@ -15,20 +45,11 @@ class InstallScriptsAnalyzer:
         self.settings = settings
         self.metadata = metadata
 
-    def _npm_scripts_for(self, package: PackageRef) -> dict[str, str]:
-        """Devuelve los scripts de la versión pedida o, si no hay por versión, los del paquete."""
-        if package.version is not None:
-            for release in self.metadata.versions:
-                if release.version == package.version:
-                    if release.scripts is not None:
-                        return release.scripts
-                    break
-        return self.metadata.scripts
-
     async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+        scripts, sdist_only = _scripts_for(self.metadata, package.version)
         ecosystem = self.metadata.package.ecosystem
         if ecosystem == Ecosystem.NPM:
-            declared = set(self._npm_scripts_for(package).keys()) & _RISKY_SCRIPTS
+            declared = set(scripts.keys()) & _RISKY_SCRIPTS
             if declared:
                 return [
                     Finding(
@@ -41,14 +62,25 @@ class InstallScriptsAnalyzer:
                         package=package,
                     )
                 ]
-        elif ecosystem == Ecosystem.PYPI and self.metadata.scripts:
-            return [
-                Finding(
-                    rule="install_scripts",
-                    severity=Severity.CRITICAL,
-                    source="heuristics",
-                    detail="PyPI package declares install logic",
-                    package=package,
-                )
-            ]
+        elif ecosystem == Ecosystem.PYPI:
+            if sdist_only:
+                return [
+                    Finding(
+                        rule="install_scripts",
+                        severity=Severity.MEDIUM,
+                        source="heuristics",
+                        detail="PyPI release offers only an sdist",
+                        package=package,
+                    )
+                ]
+            if scripts:
+                return [
+                    Finding(
+                        rule="install_scripts",
+                        severity=Severity.CRITICAL,
+                        source="heuristics",
+                        detail="PyPI package declares install logic",
+                        package=package,
+                    )
+                ]
         return []
