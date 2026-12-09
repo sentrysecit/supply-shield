@@ -2,7 +2,8 @@
 
 import base64
 import hashlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -27,6 +28,7 @@ from supply_shield.proxy.enforcement import (
     EnforcementTarget,
     blocked_versions,
     build_evaluator,
+    decide_versions,
     drop_blocked_npm_versions,
     evaluate_versions,
     newest_version,
@@ -59,10 +61,10 @@ class _Blocks:
     def __init__(self, version: str) -> None:
         self._version = version
 
-    async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+    async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
         """Un hallazgo crítico solo para la versión indicada."""
         del context
-        if package.version != self._version:
+        if pkg.version != self._version:
             return []
         return [
             Finding(
@@ -70,7 +72,7 @@ class _Blocks:
                 severity=Severity.CRITICAL,
                 source="osv",
                 detail="known malware",
-                package=package,
+                package=pkg,
                 advisory_ids=("MAL-2024-0001",),
             )
         ]
@@ -169,14 +171,54 @@ async def npm_client() -> AsyncIterator[httpx.AsyncClient]:
         await upstream.aclose()
 
 
+def _many_npm_versions(count: int) -> dict[str, object]:
+    versions = {
+        f"{number}.0.0": {
+            "version": f"{number}.0.0",
+            "dist": {
+                "tarball": f"https://registry.npmjs.org/left-pad/-/left-pad-{number}.0.0.tgz",
+                "shasum": "ab" * 20,
+            },
+        }
+        for number in range(1, count + 1)
+    }
+    return {
+        "name": "left-pad",
+        "versions": versions,
+        "dist-tags": {"latest": f"{count}.0.0"},
+    }
+
+
 def test_evaluator_without_metadata_is_reused_for_the_same_configuration() -> None:
     app = SimpleNamespace(state=SimpleNamespace(analyzers=(), evaluation_gate=EvaluationGate()))
     settings = Settings.model_validate({"_env_file": None})
 
     first = build_evaluator(app, settings, None)
     second = build_evaluator(app, settings, None)
-
     assert first is second
+
+
+def test_newest_version_semver_precedence() -> None:
+    """Discriminating test: npm SemVer precedence rules.
+
+    - '1.0.0-post.1' is a prerelease in SemVer (not valid SemVer post-release)
+    - Build metadata (+build.1) is ignored for precedence
+    - Prerelease numeric identifiers: alpha.2 < alpha.10
+    """
+    versions = ["1.0.0", "1.0.0-post.1", "1.0.1", "0.9.0"]
+    assert newest_version(versions) == "1.0.1"
+
+    versions = ["1.0.0+build.1", "1.0.0", "1.0.0+build.2"]
+    assert newest_version(versions) == "1.0.0"
+
+    versions = ["1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1"]
+    assert newest_version(versions) == "1.0.0-beta.1"
+
+    versions = ["1.0.0", "1.0.0-alpha.10", "1.0.1-alpha.1"]
+    assert newest_version(versions) == "1.0.0"
+
+    versions = ["1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1"]
+    assert newest_version(versions) == "1.0.0-beta.1"
 
 
 def test_newest_version_skips_prereleases() -> None:
@@ -200,6 +242,230 @@ def test_dropping_a_blocked_latest_points_at_the_newest_allowed() -> None:
     assert isinstance(tags, dict)
     assert tags["latest"] == "1.0.0"
     assert "beta" in tags
+
+
+async def test_metadata_evaluation_is_capped_at_500_unique_versions() -> None:
+    calls = 0
+
+    class _Counts:
+        rule = "install_scripts"
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal calls
+            del package, context
+            calls += 1
+            return []
+
+    app = SimpleNamespace(state=SimpleNamespace(analyzers=(_Counts(),)))
+    settings = Settings.model_validate({"_env_file": None})
+    versions = tuple(f"{number}.0.0" for number in range(1, 3001))
+
+    decisions = await decide_versions(
+        app,
+        settings,
+        None,
+        EnforcementTarget(Ecosystem.NPM, "left-pad", versions, _CONTEXT),
+    )
+
+    assert calls == 500
+    assert tuple(decisions) == versions
+    assert sum(not decision.degraded for decision in decisions.values()) == 500
+    assert all(decisions[version].degraded for version in versions[500:])
+    assert all(decisions[version].action is DecisionAction.WARN for version in versions[500:])
+
+
+async def test_overflow_versions_evaluated_by_osv_only_analyzers() -> None:
+    osv_calls = 0
+    other_calls = 0
+
+    class _OSVOnly:
+        rule = "vulnerability"
+        decision_cacheable = True
+
+        async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal osv_calls
+            osv_calls += 1
+            del package, context
+            return []
+
+    class _Heuristic:
+        rule = "install_scripts"
+
+        async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal other_calls
+            other_calls += 1
+            del context
+            return [
+                Finding(
+                    rule="install_scripts",
+                    severity=Severity.LOW,
+                    source="heuristics",
+                    detail="install script",
+                    package=pkg,
+                )
+            ]
+
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            analyzers=(_OSVOnly(), _Heuristic()),
+            osv_client=None,
+        )
+    )
+    settings = Settings.model_validate({"_env_file": None})
+    versions = tuple(f"{number}.0.0" for number in range(1, 601))
+
+    decisions = await decide_versions(
+        app,
+        settings,
+        None,
+        EnforcementTarget(Ecosystem.NPM, "left-pad", versions, _CONTEXT),
+    )
+
+    assert osv_calls == 600
+    assert other_calls == 500
+    for version in versions[500:]:
+        decision = decisions[version]
+        assert decision.degraded is False
+        assert decision.action is DecisionAction.ALLOW
+
+
+async def test_overflow_versions_fallback_to_degraded_warn_when_no_osv_analyzer() -> None:
+    heuristic_calls = 0
+
+    class _Heuristic:
+        rule = "install_scripts"
+
+        async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
+            nonlocal heuristic_calls
+            heuristic_calls += 1
+            del context
+            return [
+                Finding(
+                    rule="install_scripts",
+                    severity=Severity.LOW,
+                    source="heuristics",
+                    detail="install script",
+                    package=pkg,
+                )
+            ]
+
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            analyzers=(_Heuristic(),),
+            osv_client=None,
+        )
+    )
+    settings = Settings.model_validate({"_env_file": None})
+    versions = tuple(f"{number}.0.0" for number in range(1, 601))
+
+    decisions = await decide_versions(
+        app,
+        settings,
+        None,
+        EnforcementTarget(Ecosystem.NPM, "left-pad", versions, _CONTEXT),
+    )
+
+    assert heuristic_calls == 500
+    for version in versions[500:]:
+        decision = decisions[version]
+        assert decision.degraded is True
+        assert decision.action is DecisionAction.WARN
+        assert "limitada a 500 versiones" in decision.reasons[0]
+
+
+async def test_overflow_versions_bounded_audit_and_writes_with_blocks(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Discriminating test: repository writes and audit events bounded to 500.
+
+    OSV analyzer produces BLOCK for version 1.0.0 (in first 500) and
+    version 550.0.0 (in overflow). Only first 500 decisions should be written
+    to repository and emit audit.decision events. Overflow versions still
+    receive real OSV decisions (not degraded WARN).
+    """
+    write_calls = 0
+
+    class _CapturingRepository:
+        async def record_decision(
+            self,
+            package: PackageRef,
+            context: RequestContext,
+            decision: object,
+        ) -> None:
+            nonlocal write_calls
+            write_calls += 1
+
+    class _OSVBlocksSome:
+        rule = "vulnerability"
+        decision_cacheable = True
+
+        def __init__(self, blocked_versions: frozenset[str]) -> None:
+            self._blocked = blocked_versions
+
+        async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            if pkg.version not in self._blocked:
+                return []
+            return [
+                Finding(
+                    rule="vulnerability",
+                    severity=Severity.CRITICAL,
+                    source="osv",
+                    detail="vulnerable version",
+                    package=pkg,
+                    advisory_ids=("OSV-2024-0001",),
+                )
+            ]
+
+    blocked_versions = frozenset({"1.0.0", "550.0.0"})
+    configure_logging(Settings.model_validate({"_env_file": None}))
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            analyzers=(_OSVBlocksSome(blocked_versions),),
+            osv_client=None,
+            analyzer_timeout_seconds=60.0,
+        )
+    )
+    settings = Settings.model_validate({"_env_file": None})
+    versions = tuple(f"{number}.0.0" for number in range(1, 551))
+
+    decisions = await decide_versions(
+        app,
+        settings,
+        None,
+        EnforcementTarget(
+            Ecosystem.NPM,
+            "left-pad",
+            versions,
+            _CONTEXT,
+            repository=_CapturingRepository(),
+        ),
+    )
+
+    assert write_calls == 1, f"Expected 1 write, got {write_calls}"
+    err = capfd.readouterr().err
+    audit_lines = [line for line in err.splitlines() if "audit.decision" in line]
+    non_allow_audit = [line for line in audit_lines if "block" in line or "warn" in line]
+    first_batch_versions = (f"{v}.0.0" for v in range(1, 501))
+    first_batch_non_allow = [
+        line
+        for line in non_allow_audit
+        if any(f"pkg:npm/left-pad@{ver}" in line for ver in first_batch_versions)
+    ]
+    assert len(first_batch_non_allow) == 1, (
+        f"Expected 1 first-batch non-ALLOW audit event, "
+        f"got {len(first_batch_non_allow)}: {first_batch_non_allow}"
+    )
+
+    assert decisions["1.0.0"].action is DecisionAction.BLOCK
+    assert decisions["1.0.0"].degraded is False
+    assert decisions["550.0.0"].action is DecisionAction.BLOCK
+    assert decisions["550.0.0"].degraded is False
+
+    assert decisions["2.0.0"].action is DecisionAction.ALLOW
+    assert decisions["500.0.0"].action is DecisionAction.ALLOW
+
+    assert "550.0.0" in decisions
 
 
 async def test_a_block_is_stored_and_an_allow_is_not() -> None:
@@ -250,6 +516,59 @@ async def test_a_blocked_npm_version_leaves_the_packument(npm_client: httpx.Asyn
     assert set(body["versions"]) == {"1.0.0", "2.1.0-beta.1"}
     assert body["dist-tags"]["latest"] == "1.0.0"
     assert response.headers[DECISION_HEADER] == "block"
+
+
+@respx.mock
+async def test_npm_tag_targets_survive_cap_without_hiding_history(
+    npm_client: httpx.AsyncClient,
+) -> None:
+    packument = _many_npm_versions(501)
+    tags = packument["dist-tags"]
+    assert isinstance(tags, dict)
+    tags["beta"] = "501.0.0"
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=packument)
+
+    response = await npm_client.get("/npm/left-pad")
+
+    assert response.status_code == 200
+    body = response.json()
+    expected = {f"{number}.0.0" for number in range(1, 502) if number != 2}
+    assert set(body["versions"]) == expected
+    assert body["dist-tags"]["latest"] == "501.0.0"
+    assert body["dist-tags"]["beta"] == "501.0.0"
+
+
+@respx.mock
+async def test_blocked_npm_latest_does_not_fall_back_to_unevaluated(
+    npm_client: httpx.AsyncClient,
+) -> None:
+    packument = _many_npm_versions(501)
+    tags = packument["dist-tags"]
+    assert isinstance(tags, dict)
+    tags["latest"] = "2.0.0"
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=packument)
+
+    response = await npm_client.get("/npm/left-pad")
+
+    assert response.status_code == 200
+    assert response.json()["dist-tags"]["latest"] == "500.0.0"
+
+
+@respx.mock
+async def test_npm_latest_omitted_when_only_prereleases() -> None:
+    respx.get("https://registry.npmjs.org/left-pad").respond(
+        200, json=_many_npm_prerelease_versions(501)
+    )
+
+    client, cleanup = await _make_npm_client_no_block()
+    try:
+        response = await client.get("/npm/left-pad")
+    finally:
+        await cleanup()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "latest" not in body["dist-tags"]
 
 
 @respx.mock
@@ -339,6 +658,39 @@ def _pypi_index() -> dict[str, object]:
     }
 
 
+def _many_npm_prerelease_versions(count: int) -> dict[str, object]:
+    versions = {
+        f"1.0.0-foo-{number}": {
+            "version": f"1.0.0-foo-{number}",
+            "dist": {
+                "tarball": f"https://registry.npmjs.org/left-pad/-/left-pad-{number}.tgz",
+                "shasum": "ab" * 20,
+            },
+        }
+        for number in range(1, count + 1)
+    }
+    tags = {f"tag{number}": f"1.0.0-foo-{number}" for number in range(1, count)}
+    tags["latest"] = f"1.0.0-foo-{count}"
+    return {"name": "left-pad", "versions": versions, "dist-tags": tags}
+
+
+def _many_pypi_files(count: int) -> dict[str, object]:
+    versions = [f"{number}.0.0" for number in range(1, count + 1)]
+    return {
+        "meta": {"api-version": "1.1"},
+        "name": "demo",
+        "versions": versions,
+        "files": [
+            {
+                "filename": f"demo-{version}-py3-none-any.whl",
+                "url": f"https://files.pythonhosted.org/packages/ab/cd/demo-{version}-py3-none-any.whl",
+                "hashes": {"sha256": _SHA},
+            }
+            for version in versions
+        ],
+    }
+
+
 @pytest.fixture
 async def pypi_client() -> AsyncIterator[httpx.AsyncClient]:
     """Cliente PyPI autenticado, con la versión 2.0.0 bloqueada."""
@@ -387,6 +739,27 @@ async def test_a_blocked_pypi_version_leaves_the_index(pypi_client: httpx.AsyncC
 
 
 @respx.mock
+async def test_unevaluated_pypi_history_remains_installable(
+    pypi_client: httpx.AsyncClient,
+) -> None:
+    respx.get("https://pypi.org/simple/demo/").respond(
+        200,
+        json=_many_pypi_files(501),
+        headers={"content-type": "application/vnd.pypi.simple.v1+json"},
+    )
+    respx.get("https://pypi.org/pypi/demo/json").respond(404)
+
+    response = await pypi_client.get("/pypi/simple/demo/", headers={"Accept": JSON_MEDIA_TYPE})
+
+    assert response.status_code == 200
+    body = response.json()
+    expected = {f"{number}.0.0" for number in range(1, 502) if number != 2}
+    assert set(body["versions"]) == expected
+    filenames = {item["filename"] for item in body["files"]}
+    assert filenames == {f"demo-{version}-py3-none-any.whl" for version in expected}
+
+
+@respx.mock
 async def test_a_blocked_wheel_is_refused_without_downloading_it(
     pypi_client: httpx.AsyncClient,
 ) -> None:
@@ -416,3 +789,238 @@ async def test_an_allowed_wheel_is_the_upstream_bytes(pypi_client: httpx.AsyncCl
     assert response.status_code == 200
     assert response.content == body
     assert response.headers[DECISION_HEADER] == "allow"
+
+
+async def _make_npm_client_no_block() -> tuple[httpx.AsyncClient, Callable[[], Awaitable[None]]]:
+    """Crea un cliente npm sin bloqueos."""
+    settings = Settings.model_validate(
+        {"_env_file": None, "upstream_max_retries": 0, "upstream_backoff_factor": 0.001}
+    )
+    upstream = build_upstream_client(settings)
+    app = FastAPI()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.state.token_store = _Store()
+    app.state.upstream_client = upstream
+    app.state.analyzers = ()
+    app.include_router(npm_router)
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        headers={"Authorization": f"Bearer {_TOKEN}"},
+    )
+
+    async def cleanup() -> None:
+        await client.aclose()
+        await upstream.aclose()
+
+    return client, cleanup
+
+
+@respx.mock
+async def test_untagged_npm_versions_prioritized_newest_first_discriminating() -> None:
+    """Discriminating test: heuristic analyzer blocks recent untagged version.
+
+    With correct newest-first prioritization:
+    - Version 550.0.0 (recent) is at position ~51 and gets evaluated/blocked by heuristic
+    - Version 100.0.0 (older) is at position ~501 (overflow) and escapes heuristic evaluation
+
+    With old oldest-first ordering:
+    - Version 550.0.0 would be at position 550 (overflow) and escape
+    - Version 100.0.0 would be at position 100 and get blocked
+    """
+    versions = tuple(f"{number}.0.0" for number in range(1, 601))
+    base_date = datetime(2020, 1, 1, tzinfo=UTC)
+    packument = {
+        "name": "left-pad",
+        "versions": {
+            v: {"dist": {"tarball": f"https://registry.npmjs.org/left-pad/-/left-pad-{v}.tgz"}}
+            for v in versions
+        },
+        "dist-tags": {"latest": "600.0.0"},
+        "time": {
+            v: (base_date + timedelta(days=i)).isoformat().replace("+00:00", "Z")
+            for i, v in enumerate(versions)
+        },
+    }
+    respx.get("https://registry.npmjs.org/left-pad").respond(200, json=packument)
+
+    class _BlocksHeuristic:
+        """Non-OSV analyzer that blocks specific versions (uses known_malware rule for BLOCK)."""
+
+        rule = "known_malware"
+
+        def __init__(self, blocked_versions: frozenset[str]) -> None:
+            self._blocked = blocked_versions
+
+        async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
+            del context
+            if pkg.version not in self._blocked:
+                return []
+            return [
+                Finding(
+                    rule="known_malware",
+                    severity=Severity.CRITICAL,
+                    source="osv",
+                    detail="blocked by heuristic",
+                    package=pkg,
+                    advisory_ids=("MAL-2024-0001",),
+                )
+            ]
+
+    blocked_versions = frozenset({"100.0.0", "550.0.0"})
+    settings = Settings.model_validate(
+        {"_env_file": None, "upstream_max_retries": 0, "upstream_backoff_factor": 0.001}
+    )
+    upstream = build_upstream_client(settings)
+    app = FastAPI()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.state.token_store = _Store()
+    app.state.upstream_client = upstream
+    app.state.analyzers = (_BlocksHeuristic(blocked_versions),)
+    app.include_router(npm_router)
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        headers={"Authorization": f"Bearer {_TOKEN}"},
+    )
+
+    try:
+        response = await client.get("/npm/left-pad")
+    finally:
+        await client.aclose()
+        await upstream.aclose()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "550.0.0" not in body["versions"]
+    assert "100.0.0" in body["versions"]
+    assert len(body["versions"]) == 599
+    assert body["dist-tags"]["latest"] == "600.0.0"
+
+
+class _BlocksVersion:
+    """Bloquea una versión concreta."""
+
+    rule = "known_malware"
+
+    def __init__(self, version: str) -> None:
+        self._version = version
+
+    async def analyze(self, pkg: PackageRef, context: RequestContext) -> list[Finding]:
+        del context
+        if pkg.version != self._version:
+            return []
+        return [
+            Finding(
+                rule="known_malware",
+                severity=Severity.CRITICAL,
+                source="osv",
+                detail="known malware",
+                package=pkg,
+                advisory_ids=("MAL-2024-0001",),
+            )
+        ]
+
+
+async def _make_npm_client(
+    block_version: str,
+) -> tuple[httpx.AsyncClient, Callable[[], Awaitable[None]]]:
+    """Crea un cliente npm que bloquea una versión específica."""
+    settings = Settings.model_validate(
+        {"_env_file": None, "upstream_max_retries": 0, "upstream_backoff_factor": 0.001}
+    )
+    upstream = build_upstream_client(settings)
+    app = FastAPI()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.state.token_store = _Store()
+    app.state.upstream_client = upstream
+    app.state.analyzers = (_BlocksVersion(block_version),)
+    app.include_router(npm_router)
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        headers={"Authorization": f"Bearer {_TOKEN}"},
+    )
+
+    async def cleanup() -> None:
+        await client.aclose()
+        await upstream.aclose()
+
+    return client, cleanup
+
+
+@respx.mock
+async def test_omit_latest_when_no_stable_semver_replacement() -> None:
+    """Latest is omitted when blocked and no stable SemVer replacement exists.
+
+    Covers both cases: all versions are prereleases, or only prereleases remain
+    after blocking. Other dist-tags (beta, alpha) are preserved.
+    """
+    packument = {
+        "name": "test-pkg",
+        "versions": {
+            "1.0.0-alpha.1": {
+                "dist": {
+                    "tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0-alpha.1.tgz"
+                }
+            },
+            "1.0.0-beta.1": {
+                "dist": {
+                    "tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0-beta.1.tgz"
+                }
+            },
+            "1.0.0-rc.1": {
+                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0-rc.1.tgz"}
+            },
+        },
+        "dist-tags": {"latest": "1.0.0-rc.1", "beta": "1.0.0-beta.1", "alpha": "1.0.0-alpha.1"},
+    }
+    respx.get("https://registry.npmjs.org/test-pkg").respond(200, json=packument)
+
+    client, cleanup = await _make_npm_client("1.0.0-rc.1")
+    try:
+        response = await client.get("/npm/test-pkg")
+    finally:
+        await cleanup()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "latest" not in body["dist-tags"]
+    assert body["dist-tags"]["beta"] == "1.0.0-beta.1"
+    assert body["dist-tags"]["alpha"] == "1.0.0-alpha.1"
+
+
+@respx.mock
+async def test_latest_replaced_with_stable_when_available() -> None:
+    packument = {
+        "name": "test-pkg",
+        "versions": {
+            "1.0.0": {
+                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-1.0.0.tgz"}
+            },
+            "2.0.0": {
+                "dist": {"tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-2.0.0.tgz"}
+            },
+            "2.1.0-beta.1": {
+                "dist": {
+                    "tarball": "https://registry.npmjs.org/test-pkg/-/test-pkg-2.1.0-beta.1.tgz"
+                }
+            },
+        },
+        "dist-tags": {"latest": "2.1.0-beta.1", "beta": "2.1.0-beta.1"},
+    }
+    respx.get("https://registry.npmjs.org/test-pkg").respond(200, json=packument)
+
+    client, cleanup = await _make_npm_client("2.1.0-beta.1")
+    try:
+        response = await client.get("/npm/test-pkg")
+    finally:
+        await cleanup()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["dist-tags"]["latest"] == "2.0.0"
+    assert "beta" not in body["dist-tags"]

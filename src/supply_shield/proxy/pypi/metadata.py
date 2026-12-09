@@ -91,9 +91,7 @@ def parse_pypi_metadata(name: str, payload: object) -> UpstreamMetadata:
                 release = PackageRelease(
                     version=version,
                     published_at=_earliest_upload(files),
-                    scripts=(
-                        {"sdist-only": "release offers no wheel"} if _is_sdist_only(files) else {}
-                    ),
+                    sdist_only=_is_sdist_only(files),
                 )
             except ValueError:
                 continue

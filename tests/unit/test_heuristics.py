@@ -205,7 +205,7 @@ async def test_install_scripts_flags_pypi_sdist_only_release() -> None:
         "requests",
         "1.0",
         datetime.now(UTC),
-        versions=[PackageRelease(version="1.0", scripts={"sdist-only": "release offers no wheel"})],
+        versions=[PackageRelease(version="1.0", sdist_only=True)],
     )
     package = PackageRef.of(Ecosystem.PYPI, "requests", "1.0")
     findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
@@ -221,7 +221,7 @@ async def test_install_scripts_flags_pypi_sdist_only_release_version_equivalence
         "requests",
         "1.0",
         datetime.now(UTC),
-        versions=[PackageRelease(version="1.0", scripts={"sdist-only": "release offers no wheel"})],
+        versions=[PackageRelease(version="1.0", sdist_only=True)],
     )
     package = PackageRef.of(Ecosystem.PYPI, "requests", "1.0.0")
     findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
@@ -245,84 +245,80 @@ async def test_install_scripts_allows_pypi_wheel_and_sdist_release() -> None:
     assert findings == []
 
 
-async def test_install_scripts_allows_pypi_unknown_version() -> None:
+async def test_install_scripts_exact_match_before_pep440_equivalence() -> None:
+    """1.0 sdist-only + 1.0.0 wheel: pedir 1.0.0 no debe ser falso positivo."""
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0", published_at=published, sdist_only=True),
+        PackageRelease(version="1.0.0", published_at=published, sdist_only=False),
+    ]
     metadata = _metadata(
         Ecosystem.PYPI,
-        "requests",
-        "1.0",
-        datetime.now(UTC),
-        versions=[PackageRelease(version="1.0", scripts={"sdist-only": "release offers no wheel"})],
+        "demo-pkg",
+        "1.0.0",
+        published,
+        versions=versions,
     )
-    package = PackageRef.of(Ecosystem.PYPI, "requests", "9.9.9")
+    package = PackageRef.of(Ecosystem.PYPI, "demo-pkg", "1.0.0")
     findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
 
     assert findings == []
 
 
-async def test_install_scripts_npm_exact_version_wins_over_earlier_equivalent_release() -> None:
+async def test_install_scripts_npm_exact_match_before_pep440() -> None:
+    """Versiones npm prerelease equivalentes por PEP 440: exact match gana."""
     published = datetime.now(UTC)
     versions = [
-        PackageRelease(version="1.0.0-b.1", published_at=published, scripts={}),
+        PackageRelease(version="1.0.0-alpha", published_at=published, scripts={}),
         PackageRelease(
-            version="1.0.0-beta.1",
+            version="1.0.0a1",
             published_at=published,
-            scripts={"postinstall": "node x"},
+            scripts={"postinstall": "node script.js"},
         ),
     ]
     metadata = _metadata(
         Ecosystem.NPM,
-        "evil",
-        "1.0.0-beta.1",
+        "demo-pkg",
+        "1.0.0-alpha",
         published,
         versions=versions,
     )
-    package = PackageRef.of(Ecosystem.NPM, "evil", "1.0.0-beta.1")
+    package = PackageRef.of(Ecosystem.NPM, "demo-pkg", "1.0.0-alpha")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert findings == []
+
+
+async def test_install_scripts_release_without_scripts_falls_back_to_package_level() -> None:
+    """Un release sin scripts (None) cae al fallback metadata.scripts del paquete."""
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0.0", published_at=published),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "demo-pkg",
+        "1.0.0",
+        published,
+        versions=versions,
+        scripts={"install": "node script.js"},
+    )
+    package = PackageRef.of(Ecosystem.NPM, "demo-pkg", "1.0.0")
     findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
 
     assert _finding_rules(findings) == ["install_scripts"]
     assert _finding_severities(findings) == [Severity.CRITICAL]
 
 
-async def test_install_scripts_pypi_equivalence_ignores_case() -> None:
-    published = datetime.now(UTC)
-    versions = [
-        PackageRelease(
-            version="1.0.0-RC.1",
-            published_at=published,
-            scripts={"sdist-only": "x"},
-        ),
-    ]
+async def test_install_scripts_allows_pypi_unknown_version() -> None:
     metadata = _metadata(
         Ecosystem.PYPI,
-        "lib",
-        "1.0.0-rc.1",
-        published,
-        versions=versions,
+        "requests",
+        "1.0",
+        datetime.now(UTC),
+        versions=[PackageRelease(version="1.0", sdist_only=True)],
     )
-    package = PackageRef.of(Ecosystem.PYPI, "lib", "1.0.0-rc.1")
-    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
-
-    assert _finding_rules(findings) == ["install_scripts"]
-    assert _finding_severities(findings) == [Severity.MEDIUM]
-
-
-async def test_install_scripts_npm_case_variant_is_not_equivalent() -> None:
-    published = datetime.now(UTC)
-    versions = [
-        PackageRelease(
-            version="1.0.0-RC.1",
-            published_at=published,
-            scripts={"postinstall": "node x"},
-        ),
-    ]
-    metadata = _metadata(
-        Ecosystem.NPM,
-        "evil",
-        "1.0.0-rc.1",
-        published,
-        versions=versions,
-    )
-    package = PackageRef.of(Ecosystem.NPM, "evil", "1.0.0-rc.1")
+    package = PackageRef.of(Ecosystem.PYPI, "requests", "9.9.9")
     findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
 
     assert findings == []
@@ -394,5 +390,74 @@ async def test_cooldown_threshold_is_configurable(days: int) -> None:
     package = PackageRef.of(Ecosystem.NPM, "lodash", "4.17.21")
     settings = Settings(_env_file=None, heuristics_cooldown_days=days - 1)
     findings = await _run(CooldownAnalyzer(settings, metadata), package)
+
+    assert findings == []
+
+
+async def test_install_scripts_npm_exact_version_wins_over_earlier_equivalent_release() -> None:
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(version="1.0.0-b.1", published_at=published, scripts={}),
+        PackageRelease(
+            version="1.0.0-beta.1",
+            published_at=published,
+            scripts={"postinstall": "node x"},
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "evil",
+        "1.0.0-beta.1",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.NPM, "evil", "1.0.0-beta.1")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.CRITICAL]
+
+
+async def test_install_scripts_pypi_equivalence_ignores_case() -> None:
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(
+            version="1.0.0-RC.1",
+            published_at=published,
+            sdist_only=True,
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.PYPI,
+        "lib",
+        "1.0.0-rc.1",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.PYPI, "lib", "1.0.0-rc.1")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
+
+    assert _finding_rules(findings) == ["install_scripts"]
+    assert _finding_severities(findings) == [Severity.MEDIUM]
+
+
+async def test_install_scripts_npm_case_variant_is_not_equivalent() -> None:
+    published = datetime.now(UTC)
+    versions = [
+        PackageRelease(
+            version="1.0.0-RC.1",
+            published_at=published,
+            scripts={"postinstall": "node x"},
+        ),
+    ]
+    metadata = _metadata(
+        Ecosystem.NPM,
+        "evil",
+        "1.0.0-rc.1",
+        published,
+        versions=versions,
+    )
+    package = PackageRef.of(Ecosystem.NPM, "evil", "1.0.0-rc.1")
+    findings = await _run(InstallScriptsAnalyzer(_SETTINGS, metadata), package)
 
     assert findings == []

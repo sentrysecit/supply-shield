@@ -8,12 +8,13 @@ corregidas.
 import asyncio
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import quote
 from weakref import WeakKeyDictionary
 
 import httpx
 import structlog
+from packaging.version import InvalidVersion, Version
 
 from supply_shield.analyzers.vulnerabilities.ranges import affects_version
 from supply_shield.config import Settings
@@ -94,11 +95,21 @@ class OsvLookup:
 
     advisories: tuple[OsvAdvisory, ...]
     failed_ids: tuple[str, ...] = ()
+    query_failed: bool = False
 
     @property
     def complete(self) -> bool:
-        """True cuando todos los detalles del lote se descargaron."""
-        return not self.failed_ids
+        """True cuando la consulta y todos los detalles terminaron."""
+        return not self.failed_ids and not self.query_failed
+
+
+@dataclass(frozen=True, slots=True)
+class _QueryManyResult:
+    """IDs por paquete e índices cuyas consultas pública y local fallaron."""
+
+    identifiers: list[list[str]]
+    failed_public: frozenset[int]
+    failed_local: frozenset[int]
 
 
 class OsvClient:
@@ -196,7 +207,8 @@ class OsvClient:
 
     async def _warm_versions(self, packages: list[PackageRef], context: RequestContext) -> None:
         try:
-            per_version = await self._query_many(packages)
+            query_result = await self._query_many(packages)
+            per_version = query_result.identifiers
             unique = list(dict.fromkeys(advisory_id for ids in per_version for advisory_id in ids))
             documents, failed = await self._download_documents(unique)
         except OsvError as error:
@@ -209,8 +221,11 @@ class OsvClient:
         }
         failed_ids = {advisory_id for advisory_id in failed if advisory_id is not None}
         ready: list[tuple[PackageRef, OsvLookup]] = []
-        for package, identifiers in zip(packages, per_version, strict=True):
-            ready.append((package, _lookup_from_ids(package, identifiers, by_id, failed_ids)))
+        for index, (package, identifiers) in enumerate(zip(packages, per_version, strict=True)):
+            lookup = _lookup_from_ids(package, identifiers, by_id, failed_ids)
+            if index in query_result.failed_local or index in query_result.failed_public:
+                lookup = replace(lookup, query_failed=True)
+            ready.append((package, lookup))
         await self._remember(context, ready)
 
     async def _unseen(
@@ -287,7 +302,15 @@ class OsvClient:
         return await asyncio.shield(task)
 
     async def _load(self, package: PackageRef, *, omit_version: bool) -> OsvLookup:
-        identifiers = await self._query_ids(package, omit_version=omit_version)
+        if omit_version:
+            identifiers = await self._query_ids(package, omit_version=True)
+        else:
+            query_result = await self._query_many([package])
+            identifiers = query_result.identifiers[0]
+            lookup = await self._fetch_advisories(package, identifiers)
+            if 0 in query_result.failed_public or 0 in query_result.failed_local:
+                return replace(lookup, query_failed=True)
+            return lookup
         return await self._fetch_advisories(package, identifiers)
 
     async def _query_ids(self, package: PackageRef, *, omit_version: bool) -> list[str]:
@@ -309,16 +332,81 @@ class OsvClient:
             seen.add(token)
         raise OsvError("OSV querybatch pagination did not finish")
 
-    async def _query_many(self, packages: Sequence[PackageRef]) -> list[list[str]]:
+    async def _query_many(self, packages: Sequence[PackageRef]) -> _QueryManyResult:
+        """Combina avisos públicos y locales sin perder los IDs públicos ya recibidos."""
         identifiers: list[list[str]] = [[] for _ in packages]
-        for start in range(0, len(packages), _QUERY_BATCH_LIMIT):
-            chunk = list(packages[start : start + _QUERY_BATCH_LIMIT])
-            pages = await self._query_chunk(chunk)
-            for offset, page_ids in enumerate(pages):
-                identifiers[start + offset] = page_ids
-        return identifiers
+        failed_public: set[int] = set()
+        failed_local: set[int] = set()
 
-    async def _query_chunk(self, packages: Sequence[PackageRef]) -> list[list[str]]:
+        local_indices: list[int] = []
+        non_local_indices: list[int] = []
+        for index, package in enumerate(packages):
+            is_local = (
+                package.ecosystem is Ecosystem.PYPI
+                and _query_version(package.version) != package.version
+            )
+            if is_local:
+                local_indices.append(index)
+            else:
+                non_local_indices.append(index)
+
+        async def run_non_local() -> None:
+            for start in range(0, len(non_local_indices), _QUERY_BATCH_LIMIT):
+                chunk_indices = non_local_indices[start : start + _QUERY_BATCH_LIMIT]
+                chunk = [packages[i] for i in chunk_indices]
+                pages = await self._query_chunk(chunk)
+                for offset, page_ids in enumerate(pages):
+                    identifiers[chunk_indices[offset]] = page_ids
+
+        async def run_local_public() -> None:
+            if not local_indices:
+                return
+            for start in range(0, len(local_indices), _QUERY_BATCH_LIMIT):
+                chunk_indices = local_indices[start : start + _QUERY_BATCH_LIMIT]
+                chunk = [packages[i] for i in chunk_indices]
+                try:
+                    pages = await self._query_chunk(chunk)
+                    for offset, page_ids in enumerate(pages):
+                        idx = chunk_indices[offset]
+                        identifiers[idx] = list(dict.fromkeys([*identifiers[idx], *page_ids]))
+                except OsvError as error:
+                    logger.warning(
+                        "osv_local_public_query_failed",
+                        package=chunk[0].registry_name,
+                        versions=[p.version for p in chunk],
+                        reason=str(error),
+                    )
+                    failed_public.update(chunk_indices)
+
+        async def run_local_exact() -> None:
+            if not local_indices:
+                return
+            for start in range(0, len(local_indices), _QUERY_BATCH_LIMIT):
+                chunk_indices = local_indices[start : start + _QUERY_BATCH_LIMIT]
+                chunk = [packages[i] for i in chunk_indices]
+                try:
+                    pages = await self._query_chunk(chunk, preserve_local=True)
+                    for offset, page_ids in enumerate(pages):
+                        idx = chunk_indices[offset]
+                        identifiers[idx] = list(dict.fromkeys([*identifiers[idx], *page_ids]))
+                except OsvError as error:
+                    logger.warning(
+                        "osv_local_query_failed",
+                        package=chunk[0].registry_name,
+                        versions=[p.version for p in chunk],
+                        reason=str(error),
+                    )
+                    failed_local.update(chunk_indices)
+
+        await asyncio.gather(run_non_local(), run_local_public(), run_local_exact())
+
+        return _QueryManyResult(identifiers, frozenset(failed_public), frozenset(failed_local))
+
+    async def _query_chunk(
+        self,
+        packages: Sequence[PackageRef],
+        preserve_local: bool = False,
+    ) -> list[list[str]]:
         identifiers: list[list[str]] = [[] for _ in packages]
         pending = list(range(len(packages)))
         tokens: list[str | None] = [None] * len(packages)
@@ -328,7 +416,7 @@ class OsvClient:
                 return identifiers
             payload = await self._post_json(
                 "/v1/querybatch",
-                _batch_body(packages, pending, tokens),
+                _batch_body(packages, pending, tokens, preserve_local=preserve_local),
             )
             results = payload.get("results")
             if not isinstance(results, list) or len(results) != len(pending):
@@ -456,11 +544,23 @@ def _origin(base_url: str) -> str:
     return f"{parsed.scheme}://{host}{port}"
 
 
+def _query_version(version: str | None) -> str | None:
+    """Consulta la release pública cuando la versión tiene una etiqueta local."""
+    if version is None:
+        return None
+    try:
+        parsed = Version(version)
+    except InvalidVersion:
+        return version
+    return parsed.public if parsed.local is not None else version
+
+
 def _one_query(
     package: PackageRef,
     page_token: str | None,
     *,
     omit_version: bool,
+    preserve_local: bool = False,
 ) -> dict[str, object]:
     query: dict[str, object] = {
         "package": {
@@ -469,7 +569,11 @@ def _one_query(
         },
     }
     if not omit_version:
-        query["version"] = package.version
+        query["version"] = (
+            _query_version(package.version)
+            if package.ecosystem is Ecosystem.PYPI and not preserve_local
+            else package.version
+        )
     if page_token is not None:
         query["page_token"] = page_token
     return query
@@ -488,8 +592,18 @@ def _batch_body(
     packages: Sequence[PackageRef],
     pending: Sequence[int],
     tokens: Sequence[str | None],
+    *,
+    preserve_local: bool = False,
 ) -> dict[str, object]:
-    queries = [_one_query(packages[index], tokens[index], omit_version=False) for index in pending]
+    queries = [
+        _one_query(
+            packages[index],
+            tokens[index],
+            omit_version=False,
+            preserve_local=preserve_local,
+        )
+        for index in pending
+    ]
     return {"queries": queries}
 
 

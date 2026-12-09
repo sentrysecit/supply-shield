@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 from fastapi import FastAPI
 
-from supply_shield.api.admin import sync
+from supply_shield.api.admin.sync import refresh_policy_exceptions
 from supply_shield.cache.keys import decision_cache_key
 from supply_shield.config import Settings
 from supply_shield.core import (
@@ -71,10 +71,19 @@ def _write(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def _decision_key(app: FastAPI, holder: PolicyHolder, package: PackageRef = LODASH) -> str:
-    """Clave de un evaluador construido ahora: fingerprint, analizadores y generación."""
+def _decision_key(
+    app: FastAPI, holder: PolicyHolder, settings: Settings, package: PackageRef = LODASH
+) -> str:
+    """Clave de un evaluador construido ahora: fingerprint, analizadores, umbrales y generación."""
     identity = app.state.analyzer_identity
-    revision = f"{holder.fingerprint}:a{identity}:g{holder.revision}"
+    revision = (
+        f"{holder.fingerprint}:a{identity}"
+        f":t{settings.typosquatting_report_threshold}"
+        f":m{settings.typosquatting_medium_threshold}"
+        f":h{settings.typosquatting_high_threshold}"
+        f":c{settings.typosquatting_critical_threshold}"
+        f":g{holder.revision}"
+    )
     return decision_cache_key(package, FRONTEND.project, revision=revision)
 
 
@@ -104,7 +113,10 @@ async def test_creating_an_exception_drops_the_decision_of_its_package(
 
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
-    assert await admin_app.state.decision_cache.get(_decision_key(admin_app, holder)) is not None
+    assert (
+        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, admin_settings()))
+        is not None
+    )
 
     response = await admin.post(URL, json=_body())
 
@@ -164,8 +176,8 @@ async def test_revoking_an_exception_leaves_unrelated_decisions_intact(
     detector.finds = False
     await evaluator.evaluate_package(LODASH, FRONTEND)
     await evaluator.evaluate_package(other, FRONTEND)
-    lodash_key = _decision_key(admin_app, holder)
-    other_key = _decision_key(admin_app, holder, other)
+    lodash_key = _decision_key(admin_app, holder, admin_settings())
+    other_key = _decision_key(admin_app, holder, admin_settings(), other)
 
     created = (await admin.post(URL, json=_body())).json()
     await admin.post(
@@ -234,7 +246,7 @@ async def test_a_refresh_that_drops_a_revoked_exception_invalidates_its_decision
     await repository.revoke_exception(
         created.id, ExceptionRevocation(revoked_by="otra-replica", reason="x")
     )
-    await sync.refresh_policy_exceptions(holder, repository, today=_NOW.date(), app=admin_app)
+    await refresh_policy_exceptions(holder, repository, today=_NOW.date(), app=admin_app)
 
     # Nuevo evaluador tras el refresh (como hace build_evaluator por petición)
     evaluator, detector = _harness(admin_app, admin_settings())
@@ -293,4 +305,7 @@ async def test_a_failed_reload_keeps_the_cached_decisions(
 
     assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
     assert holder.fingerprint == fingerprint
-    assert await admin_app.state.decision_cache.get(_decision_key(admin_app, holder)) is not None
+    assert (
+        await admin_app.state.decision_cache.get(_decision_key(admin_app, holder, admin_settings()))
+        is not None
+    )

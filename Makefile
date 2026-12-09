@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install run lint format typecheck test test-integration cov security check eval-typosquatting up down clean pentest demo
+.PHONY: help install run lint format typecheck test test-integration cov security check eval-typosquatting bench up down clean pentest demo
 
 AUDIT_REQUIREMENTS := requirements-audit.txt
 
@@ -40,7 +40,7 @@ cov: ## Run unit tests with coverage (fails under 80%)
 	uv run pytest -m "not integration" --cov --cov-report=term-missing --cov-report=xml
 
 security: ## Run bandit and audit the locked dependencies
-	uv run bandit -c pyproject.toml -r src
+	uv run bandit -c pyproject.toml -r src bench
 	uv export --locked --no-emit-project --format requirements-txt --output-file $(AUDIT_REQUIREMENTS) --quiet
 	uv run pip-audit --requirement $(AUDIT_REQUIREMENTS) --require-hashes --disable-pip
 
@@ -48,6 +48,9 @@ check: lint typecheck security cov ## Run everything CI runs
 
 eval-typosquatting: ## Measure the typosquatting detector (rewrites docs/results/typosquatting/)
 	uv run python eval/typosquatting/evaluate.py
+
+bench: ## Measure proxy latency vs direct (needs the compose stack and LOCUST_PROJECT_TOKEN)
+	uv run python bench/run.py
 
 up: ## Build and start the container
 	docker compose up -d --build

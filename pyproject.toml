@@ -41,6 +41,7 @@ dev = [
     "commitizen>=4.19.2",
     "imageio-ffmpeg>=0.8.2",
     "jsonschema>=4.26.0",
+    "locust>=2.48.0",
     "mypy>=2.4.0",
     "pillow>=13.0.0",
     "pip-audit>=2.10.1",
@@ -60,7 +61,7 @@ video = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["src", "tests", "scripts", "eval/typosquatting"]
+src = ["src", "tests", "scripts", "eval/typosquatting", "bench"]
 
 [tool.ruff.lint]
 select = [
@@ -93,7 +94,7 @@ select = [
 python_version = "3.13"
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests", "scripts", "eval"]
+files = ["src", "tests", "scripts", "eval", "bench"]
 mypy_path = "typings"
 
 [[tool.mypy.overrides]]
@@ -109,7 +110,7 @@ warn_required_dynamic_aliases = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-pythonpath = ["scripts", "eval/typosquatting"]
+pythonpath = ["scripts", "eval/typosquatting", "bench"]
 addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib"]
 markers = [
     "integration: tests that talk to real external services (deselect with -m \"not integration\")",

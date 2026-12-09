@@ -646,6 +646,20 @@ async def test_a_cache_hit_records_the_observed_build_pypi_file(
     assert [artifact.digest for artifact in hitted] == [expected]
 
 
+async def test_download_writer_skips_cache_when_occupancy_scan_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un fallo al medir ocupación degrada a upstream sin caché, nunca a 500."""
+    store = ArtifactStore(_settings(tmp_path))
+
+    def fail_occupied() -> int:
+        raise OSError("cache volume unavailable")
+
+    monkeypatch.setattr(store, "_occupied", fail_occupied)
+    writer = await download_writer(store, "sha256", "a" * 64, "npm:x:x-1.0.0.tgz")
+    assert writer is None
+
+
 async def test_download_writer_opens_the_temporary_off_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -146,10 +146,6 @@ class Settings(BaseSettings):
     # Directorio para almacenamiento de artefactos direccionado por hash.
     artifacts_dir: str = Field(default=".artifacts")
 
-    # SBOM observado por build (D2-4): máximo de builds retenidos en memoria
-    # (política LRU por pareja proyecto/build).
-    observed_builds_max_entries: int = Field(default=1024, ge=1)
-
     artifact_cache_enabled: bool = False
     artifacts_max_bytes: int = Field(default=2 * 1024**3, ge=1)
 
@@ -157,6 +153,10 @@ class Settings(BaseSettings):
     cache_redis_timeout_seconds: float = Field(
         default=0.25, gt=0, le=_MAX_TIMEOUT_SECONDS, allow_inf_nan=False
     )
+
+    # SBOM observado por build (D2-4): máximo de builds retenidos en memoria
+    # (política LRU por pareja proyecto/build).
+    observed_builds_max_entries: int = Field(default=1024, ge=1)
 
     @field_validator(
         "proxy_base_url",

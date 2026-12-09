@@ -350,9 +350,18 @@ async def download_writer(
     solo se servirá a una petición con esa misma decisión. La apertura del
     temporal (``mkdir``/``open``) corre fuera del event loop vía
     :func:`asyncio.to_thread`, como el resto de las operaciones de disco.
+
+    Si la caché ya está llena, se omite la escritura en caché y se sigue
+    sirviendo el upstream sin caché.
     """
     key = artifact_cache_key(algorithm, digest)
     if store is None or key is None:
+        return None
+    try:
+        if store._occupied() >= store._max_bytes:
+            return None
+    except OSError as error:
+        _log.warning("artifact_cache.occupancy_failed", reason=type(error).__name__)
         return None
     return await asyncio.to_thread(store.open_writer, key, identity)
 

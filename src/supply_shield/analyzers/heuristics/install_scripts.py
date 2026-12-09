@@ -10,24 +10,32 @@ from supply_shield.policy.rules import Rule
 _RISKY_SCRIPTS = {"preinstall", "install", "postinstall"}
 
 
-def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> dict[str, str]:
+def _scripts_for(metadata: UpstreamMetadata, version: str | None) -> tuple[dict[str, str], bool]:
+    """Devuelve (scripts, sdist_only) para la versión solicitada.
+
+    La coincidencia exacta gana siempre. La equivalencia PEP 440 solo aplica a PyPI.
+    Cuando un release no trae scripts, cae al fallback metadata.scripts.
+    """
     if version is None:
-        return metadata.scripts
+        return metadata.scripts, False
     for release in metadata.versions:
         if release.version == version:
-            return release.scripts if release.scripts is not None else metadata.scripts
-    if metadata.package.ecosystem == Ecosystem.PYPI:
+            scripts = release.scripts if release.scripts is not None else metadata.scripts
+            return scripts, release.sdist_only
+    if metadata.package.ecosystem != Ecosystem.PYPI:
+        return metadata.scripts, False
+    try:
+        target = Version(version)
+    except InvalidVersion:
+        return metadata.scripts, False
+    for release in metadata.versions:
         try:
-            target = Version(version)
+            if Version(release.version) == target:
+                scripts = release.scripts if release.scripts is not None else metadata.scripts
+                return scripts, release.sdist_only
         except InvalidVersion:
-            return metadata.scripts
-        for release in metadata.versions:
-            try:
-                if Version(release.version) == target:
-                    return release.scripts if release.scripts is not None else metadata.scripts
-            except InvalidVersion:
-                continue
-    return metadata.scripts
+            continue
+    return metadata.scripts, False
 
 
 class InstallScriptsAnalyzer:
@@ -38,7 +46,7 @@ class InstallScriptsAnalyzer:
         self.metadata = metadata
 
     async def analyze(self, package: PackageRef, context: RequestContext) -> list[Finding]:
-        scripts = _scripts_for(self.metadata, package.version)
+        scripts, sdist_only = _scripts_for(self.metadata, package.version)
         ecosystem = self.metadata.package.ecosystem
         if ecosystem == Ecosystem.NPM:
             declared = set(scripts.keys()) & _RISKY_SCRIPTS
@@ -55,7 +63,7 @@ class InstallScriptsAnalyzer:
                     )
                 ]
         elif ecosystem == Ecosystem.PYPI:
-            if "sdist-only" in scripts:
+            if sdist_only:
                 return [
                     Finding(
                         rule="install_scripts",
