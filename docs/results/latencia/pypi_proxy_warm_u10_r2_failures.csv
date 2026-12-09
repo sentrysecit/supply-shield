@@ -1,0 +1,3 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+GET,pypi:artifact,HTTPError('403 Client Error: Forbidden for url: pypi:artifact'),2,2026-12-08T22:45:53Z,2026-12-08T22:46:19Z
+INSTALL,install:pypi:failed,InstallFailedError('idna@3.20: HTTP 403 con 325 bytes en pypi:artifact'),2,2026-12-08T22:45:53Z,2026-12-08T22:46:19Z

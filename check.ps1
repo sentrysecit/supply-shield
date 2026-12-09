@@ -12,7 +12,7 @@ uv run mypy
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Running security analysis (bandit)..."
-uv run bandit -c pyproject.toml -r src
+uv run bandit -c pyproject.toml -r src bench
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Running dependency audit (pip-audit)..."

@@ -1,0 +1,12 @@
+{
+  "meta": {"api-version": "1.0"},
+  "name": "requests",
+  "files": [
+    {"filename": "requests-2.31.0-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/aa/requests-2.31.0-py3-none-any.whl", "hashes": {"sha256": "a1"}, "yanked": true},
+    {"filename": "requests-2.32.0.tar.gz", "url": "https://files.pythonhosted.org/packages/bb/requests-2.32.0.tar.gz", "hashes": {"sha256": "b2"}},
+    {"filename": "requests-2.32.0-cp313-cp313-win_amd64.whl", "url": "https://files.pythonhosted.org/packages/cc/requests-2.32.0-cp313-cp313-win_amd64.whl", "hashes": {"sha256": "c3"}},
+    {"filename": "requests-2.32.0-py3-none-any.whl", "url": "../../packages/dd/requests-2.32.0-py3-none-any.whl#sha256=d4", "hashes": {"sha256": "d4"}},
+    {"filename": "requests-2.32.0.post1-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/ee/requests-2.32.0.post1-py3-none-any.whl", "hashes": {"sha256": "e5"}},
+    {"filename": "requests-2.30.0-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/ff/requests-2.30.0-py3-none-any.whl", "hashes": {"sha256": "f6"}, "yanked": "broken"}
+  ]
+}
