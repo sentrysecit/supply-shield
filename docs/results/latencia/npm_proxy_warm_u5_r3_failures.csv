@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:npm:failed,InstallFailedError('react@19.3.1: react@19.3.1'),1,2026-12-08T23:19:19Z,2026-12-08T23:19:19Z
