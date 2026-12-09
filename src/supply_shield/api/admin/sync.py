@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from supply_shield.db.repository import AdminRepository
 from supply_shield.policy.holder import PolicyHolder
 from supply_shield.policy.models import PolicyException
+from supply_shield.proxy.enforcement import flush_policy_decisions
 
 _logger = structlog.get_logger(__name__)
 
@@ -32,7 +33,11 @@ REFRESH_TIMEOUT_SECONDS = 5.0
 
 
 async def refresh_policy_exceptions(
-    holder: PolicyHolder, repository: AdminRepository, *, today: date
+    holder: PolicyHolder,
+    repository: AdminRepository,
+    *,
+    today: date,
+    app: object | None = None,
 ) -> int:
     """Reemplaza las excepciones de la API en ``holder`` por las de la base.
 
@@ -41,6 +46,7 @@ async def refresh_policy_exceptions(
     más estricta la política.
     """
     async with holder.lock:
+        previous = dict(holder.dynamic_exceptions)
         records = await repository.policy_exceptions(today - EXPIRED_GRACE)
         loaded: dict[UUID, PolicyException] = {}
         for record in records:
@@ -49,17 +55,25 @@ async def refresh_policy_exceptions(
             except ValidationError:
                 _logger.error("admin.exception_invalid_row", exception_id=str(record.id))
         holder.replace_dynamic(loaded)
+    if app is not None:
+        disappeared = [exc for exc_id, exc in previous.items() if exc_id not in loaded]
+        if disappeared:
+            await flush_policy_decisions(app, disappeared)
     _logger.debug("admin.exceptions_refreshed", loaded=len(loaded), revision=holder.revision)
     return len(loaded)
 
 
 async def refresh_loop(
-    holder: PolicyHolder, repository: AdminRepository, *, interval_seconds: float
+    holder: PolicyHolder,
+    repository: AdminRepository,
+    *,
+    interval_seconds: float,
+    app: object | None = None,
 ) -> None:
     """Refresca las excepciones cada ``interval_seconds`` hasta que se cancele la tarea."""
     while True:
         await asyncio.sleep(interval_seconds)
-        await safe_refresh(holder, repository)
+        await safe_refresh(holder, repository, app=app)
 
 
 async def safe_refresh(
@@ -67,6 +81,7 @@ async def safe_refresh(
     repository: AdminRepository,
     *,
     timeout_seconds: float | None = None,
+    app: object | None = None,
 ) -> bool:
     """Como ``refresh_policy_exceptions``, pero registra el error en vez de lanzarlo.
 
@@ -79,7 +94,9 @@ async def safe_refresh(
         timeout_seconds = REFRESH_TIMEOUT_SECONDS
     try:
         async with asyncio.timeout(timeout_seconds):
-            await refresh_policy_exceptions(holder, repository, today=datetime.now(UTC).date())
+            await refresh_policy_exceptions(
+                holder, repository, today=datetime.now(UTC).date(), app=app
+            )
     except TimeoutError:
         _logger.warning("admin.exceptions_refresh_timeout", timeout_seconds=timeout_seconds)
         return False

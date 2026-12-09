@@ -71,6 +71,7 @@ class TyposquattingAnalyzer:
     """
 
     rule = Rule.TYPOSQUATTING.value
+    decision_cacheable = True
 
     def __init__(
         self,
