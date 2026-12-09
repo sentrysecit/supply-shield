@@ -36,6 +36,7 @@
 | Repeticiones | 3 |
 | Rate limit efectivo (peticiones/min) | 1000000 |
 | TTL de la caché (s) | metadata 3600, decisiones 3600 |
+| Capacidad de la caché (entradas) | 200000 |
 | Lockfile npm | express@5.3.0, lodash@4.18.1, @types/node@26.6.6, react@19.3.1, chalk@6.0.1 |
 | Lockfile pypi | requests@2.34.2, urllib3@2.8.0, idna@3.20, certifi@2026.10.23, typing-extensions@4.16.0 |
 
@@ -86,7 +87,7 @@ El proxy **sí vuelve lento** `npm ci` y `pip install` en su estado actual y, co
 
 - **Un usuario (única concurrencia con filas válidas).** npm: 13 s directo frente a ~45 s en frío y ~57 s en caliente (+32-44 s, ×3,5-4,4). PyPI: 8 s frente a ~28 s en frío y ~20 s en caliente (+12-20 s, ×2,5-3,5). La red de este día fue lenta (direct npm tardó 1 s el día anterior), así que conviene leer el sobrecosto absoluto, no la proporción.
 - **La caché caliente no ayuda.** En npm la fila caliente es más lenta que la fría con 1, 5 y 10 usuarios; en PyPI solo mejora con 1 usuario. El costo no está en ir al upstream ni en OSV, sino en el trabajo por versión que se repite en cada petición.
-- **Con 5 usuarios o más, el proxy no es medible.** Todas las filas del proxy con concurrencia son inválidas: en npm fallan el 60-100 % de las instalaciones y con 25 usuarios no termina ninguna; en PyPI fallan entre el 4 y el 87 %. Las pocas que terminan tardan 2-4 min (npm caliente/10: 176 s; PyPI caliente/25: 234 s). Direct completa casi todo con la misma carga.
+- **Con 5 usuarios o más, el sobrecosto del proxy no se puede calcular.** Todas las filas del proxy con concurrencia son inválidas salvo PyPI arranque en frío/10, que no tuvo fallos pero no tiene direct válido con que comparar. En npm fallan el 60-100 % de las instalaciones y con 25 usuarios no termina ninguna; en PyPI fallan entre el 0 y el 87 %. Las pocas que terminan tardan 2-4 min (npm caliente/10: 176 s; PyPI caliente/25: 234 s). Direct completa casi todo con la misma carga.
 
 ### Por qué fallan las instalaciones por el proxy
 
@@ -104,7 +105,8 @@ El proxy evalúa **todas las versiones** de un packument o índice en cada petic
 
 - **Válidas:** las seis filas de 1 usuario, direct npm con todas las concurrencias, direct PyPI con 1 y 5 usuarios, y PyPI arranque en frío/10 (0 % de fallos, pero sin direct válido con que comparar).
 - **Inválidas por el proxy:** todas las demás filas del proxy, por las tres causas de arriba.
-- **Inválidas por la red:** direct PyPI con 10 y 25 usuarios. Son cortes de conexión del lado del cliente (`ConnectionResetError`, 1 por repetición) y, en `pypi_direct_none_u25_r3`, un corte de red de la máquina (`WinError 10065`, host no accesible) que dejó a Locust reintentando en bucle: 11 468 fallos, lo que dispara el 99,3 % de la fila. No se repitió: las repeticiones 1 y 2 ya superaban el 1 %.
+- **Direct PyPI con 10 usuarios, inválida por una cancelación:** `pypi_direct_none_u10_r2` tuvo una sola instalación fallida, cancelada al acabar la corrida (`GreenletExit`), sin errores HTTP; con 53 instalaciones eso es un 1,9 %, por encima del umbral del 1 %. No es un fallo de red.
+- **Direct PyPI con 25 usuarios, inválida por la red:** un corte de conexión del lado del cliente en las repeticiones 1 y 2 (`ConnectionResetError`, 1 por repetición) y, en `pypi_direct_none_u25_r3`, un corte de red de la máquina (`WinError 10065`, host no accesible) que dejó a Locust reintentando en bucle: 11 468 fallos, lo que dispara el 99,3 % de la fila. No se repitió: las repeticiones 1 y 2 ya superaban el 1 %.
 - **Muestra pequeña (n < 30):** casi todas las filas del proxy, por diseño (una instalación por usuario y repetición en frío) y porque el proxy completa pocas instalaciones por minuto. Conviene leerlas como orden de magnitud.
 - **Variación de red:** el RTT fue de 72-349 ms, más alto que el día anterior (26-196 ms), y direct npm tardó 13 s con 1 usuario frente a 1 s. Los números absolutos de direct dependen del día; el sobrecosto del proxy (decenas de segundos) y sus fallos con concurrencia son muy superiores a esa variación.
 

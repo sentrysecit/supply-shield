@@ -33,7 +33,7 @@ $env:LOCUST_PROJECT_TOKEN = "ssp_..."
 uv run python bench/run.py
 ```
 
-Opciones: `--users 1,5,10,25` (máximo 25), `--duration 60` (segundos por corrida), `--repeat 3`, `--output-dir DIR`, `--target http://localhost:8000` (debe coincidir con `SUPPLY_SHIELD_PROXY_BASE_URL` del contenedor) `--skip-direct` y `--resume` (sigue una matriz cortada: salta las corridas del `manifest.json` que ya tienen su CSV; rechaza reanudar si el manifiesto se midió con otra duración, otro destino, otro `--stop-timeout` u otro `packages.json`). La matriz completa (24 combinaciones × 3 repeticiones) tardó ~2 h el 2026-12-07 (más con la red inestable): una instalación por el proxy dura 35-50 s y cada corrida espera hasta 180 s (`--stop-timeout`) a que termine la instalación en curso.
+Opciones: `--users 1,5,10,25` (máximo 25), `--duration 60` (segundos por corrida), `--repeat 3`, `--output-dir DIR`, `--target http://localhost:8000` (debe coincidir con `SUPPLY_SHIELD_PROXY_BASE_URL` del contenedor) `--skip-direct` y `--resume` (sigue una matriz cortada: salta las corridas del `manifest.json` que ya tienen su CSV; rechaza reanudar si el manifiesto se midió con otra duración, otro destino, otro `--stop-timeout`, otro `packages.json` u otra capacidad, TTL de caché o rate limit del contenedor). La matriz completa (24 combinaciones × 3 repeticiones) tardó ~2 h el 2026-12-07 (más con la red inestable): una instalación por el proxy dura 35-50 s y cada corrida espera hasta 180 s (`--stop-timeout`) a que termine la instalación en curso.
 
 Antes de medir, `run.py` aborta si:
 

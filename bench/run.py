@@ -17,7 +17,7 @@ import subprocess  # nosec B404 - comandos fijos en lista, sin shell
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -75,7 +75,8 @@ SETTINGS_SCRIPT = (
     "print(json.dumps({'artifacts_dir': s.artifacts_dir, 'proxy_base_url': s.proxy_base_url, "
     "'cache_metadata_ttl_seconds': s.cache_metadata_ttl_seconds, "
     "'cache_decisions_ttl_seconds': s.cache_decisions_ttl_seconds, "
-    "'rate_limit_per_minute': s.rate_limit_per_minute}))"
+    "'rate_limit_per_minute': s.rate_limit_per_minute, "
+    "'cache_max_entries': s.cache_max_entries}))"
 )
 CLEAR_SCRIPT = (
     "import shutil, sys, pathlib; p = pathlib.Path(sys.argv[1]); "
@@ -121,6 +122,7 @@ class ContainerSettings:
     metadata_ttl: int
     decisions_ttl: int
     rate_limit: int
+    cache_max_entries: int = 1024  # El valor de fábrica de ``Settings``.
 
 
 def run_command(args: Sequence[str], env: Mapping[str, str] | None, timeout: float) -> str:
@@ -271,6 +273,7 @@ def read_container_settings(execute: Execute) -> ContainerSettings:
         metadata_ttl=int(raw["cache_metadata_ttl_seconds"]),
         decisions_ttl=int(raw["cache_decisions_ttl_seconds"]),
         rate_limit=int(raw["rate_limit_per_minute"]),
+        cache_max_entries=int(raw["cache_max_entries"]),
     )
 
 
@@ -428,15 +431,17 @@ def report_config(
         "Rate limit efectivo (peticiones/min)": str(settings.rate_limit),
         "TTL de la caché (s)": f"metadata {settings.metadata_ttl}, decisiones "
         f"{settings.decisions_ttl}",
+        "Capacidad de la caché (entradas)": str(settings.cache_max_entries),
     }
     for ecosystem, packages in lockfile.items():
         config[f"Lockfile {ecosystem}"] = ", ".join(package.spec for package in packages)
     return config
 
 
-def run_fingerprint(args: argparse.Namespace) -> dict[str, object]:
+def run_fingerprint(args: argparse.Namespace, settings: ContainerSettings) -> dict[str, object]:
     """Lo que hace comparables dos corridas: ``--resume`` no mezcla configuraciones."""
     return {
+        "container": asdict(settings),
         "duration": args.duration,
         "target": args.target,
         "stop_timeout": STOP_TIMEOUT_SECONDS,
@@ -513,7 +518,7 @@ def run_bench(  # noqa: PLR0913 - dependencias explícitas para probar sin Docke
     output_dir: Path = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     matrix = build_matrix(args.users, args.repeat, skip_direct=args.skip_direct)
-    fingerprint = run_fingerprint(args)
+    fingerprint = run_fingerprint(args, settings)
     if args.resume:
         check_resumable(output_dir, fingerprint)
     skip = measured_runs(output_dir) if args.resume else set()

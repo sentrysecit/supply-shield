@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import dataclasses
 import json
 import subprocess
 import sys
@@ -50,6 +51,7 @@ SETTINGS = ContainerSettings(
     metadata_ttl=3600,  # Los de bench/compose.override.yml.
     decisions_ttl=3600,
     rate_limit=BENCH_RATE_LIMIT,
+    cache_max_entries=200_000,
 )
 FACTORY_TTL = ContainerSettings(".artifacts", PROXY, 300, 300, BENCH_RATE_LIMIT)
 LOCKFILE = load_lockfile(run.LOCKFILE)
@@ -81,6 +83,7 @@ class Recorder:
                     "cache_metadata_ttl_seconds": self.settings.metadata_ttl,
                     "cache_decisions_ttl_seconds": self.settings.decisions_ttl,
                     "rate_limit_per_minute": self.settings.rate_limit,
+                    "cache_max_entries": self.settings.cache_max_entries,
                 }
             )
         return {"FLUSHDB": "OK", "DBSIZE": "0", "PING": "PONG"}.get(args[-1], "0")
@@ -387,7 +390,7 @@ def test_probe_is_not_in_the_lockfile() -> None:
 
 
 def test_container_settings_are_read_from_the_app() -> None:
-    settings = ContainerSettings("/data/arts", "http://x:1", 120, 90, 7)
+    settings = ContainerSettings("/data/arts", "http://x:1", 120, 90, 7, 5000)
     assert read_container_settings(Recorder(settings=settings)) == settings
 
 
@@ -435,6 +438,7 @@ def test_report_shows_measured_rate_limit(tmp_path: Path) -> None:
     settings = ContainerSettings(".artifacts", PROXY, 300, 300, 123_456)
     config = report_config(_args(tmp_path), settings, LOCKFILE)
     assert config["Rate limit efectivo (peticiones/min)"] == "123456"
+    assert config["Capacidad de la caché (entradas)"] == str(settings.cache_max_entries)
     assert "@types/node@" in config["Lockfile npm"]
 
 
@@ -799,9 +803,30 @@ def test_resume_rejects_runs_measured_with_another_configuration(
         _bench(tmp_path, http, Recorder(on_locust=_write_fake_csv), "--resume", "--duration", "30")
 
 
+def test_resume_rejects_runs_measured_with_another_cache(
+    tmp_path: Path, http: httpx.Client, respx_mock: respx.MockRouter
+) -> None:
+    """Cambiar la capacidad o el TTL de la caché entre ejecuciones mezclaría mediciones."""
+    _mock_proxy(respx_mock)
+    calls = {"n": 0}
+
+    def _interrupt(args: Sequence[str]) -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise KeyboardInterrupt
+        _write_fake_csv(args)
+
+    with pytest.raises(KeyboardInterrupt):
+        _bench(tmp_path, http, Recorder(on_locust=_interrupt))
+    smaller = dataclasses.replace(SETTINGS, cache_max_entries=1024)
+    with pytest.raises(RuntimeError, match="configuración"):
+        _bench(tmp_path, http, Recorder(settings=smaller, on_locust=_write_fake_csv), "--resume")
+
+
 def test_manifest_records_the_measured_configuration(tmp_path: Path) -> None:
     args = _args(tmp_path)
-    config = run.run_fingerprint(args)
+    config = run.run_fingerprint(args, SETTINGS)
+    assert config["container"] == dataclasses.asdict(SETTINGS)
     assert config["duration"] == 60
     assert config["target"] == PROXY
     assert config["stop_timeout"] == run.STOP_TIMEOUT_SECONDS
