@@ -1,0 +1,8 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+INSTALL,install:pypi:failed,InstallFailedError('requests@2.34.2: HTTP 403 con 331 bytes en pypi:artifact'),2,2026-12-08T22:02:43Z,2026-12-08T22:03:09Z
+GET,pypi:artifact,HTTPError('403 Client Error: Forbidden for url: pypi:artifact'),7,2026-12-08T22:02:43Z,2026-12-08T22:05:12Z
+INSTALL,install:pypi:failed,InstallFailedError('GreenletExit()'),8,2026-12-08T22:05:39Z,2026-12-08T22:05:39Z
+INSTALL,install:pypi:failed,InstallFailedError('urllib3@2.8.0: urllib3@2.8.0'),2,2026-12-08T22:04:57Z,2026-12-08T22:05:14Z
+INSTALL,install:pypi:failed,InstallFailedError('urllib3@2.8.0: HTTP 403 con 329 bytes en pypi:artifact'),4,2026-12-08T22:04:31Z,2026-12-08T22:05:12Z
+INSTALL,install:pypi:failed,InstallFailedError('idna@3.20: HTTP 403 con 325 bytes en pypi:artifact'),1,2026-12-08T22:04:31Z,2026-12-08T22:04:31Z
+INSTALL,install:pypi:failed,InstallFailedError('requests@2.34.2: requests@2.34.2'),7,2026-12-08T22:02:50Z,2026-12-08T22:03:24Z

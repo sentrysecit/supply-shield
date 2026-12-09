@@ -1,0 +1,587 @@
+{
+  "status": "completo",
+  "config": {
+    "duration": 60,
+    "target": "http://localhost:8000",
+    "stop_timeout": 180,
+    "lockfile_sha256": "e0411963feedbd75e04cb531ed9da67329493a4a7c2bfa09b7ee47b4ef6344be"
+  },
+  "runs": [
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 1,
+      "repeat": 1,
+      "prefix": "npm_direct_none_u1_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 1,
+      "repeat": 1,
+      "prefix": "npm_proxy_cold_u1_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 1,
+      "repeat": 1,
+      "prefix": "npm_proxy_warm_u1_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 1,
+      "repeat": 1,
+      "prefix": "pypi_direct_none_u1_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 1,
+      "repeat": 1,
+      "prefix": "pypi_proxy_cold_u1_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 1,
+      "repeat": 1,
+      "prefix": "pypi_proxy_warm_u1_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 5,
+      "repeat": 1,
+      "prefix": "npm_direct_none_u5_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 5,
+      "repeat": 1,
+      "prefix": "npm_proxy_cold_u5_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 5,
+      "repeat": 1,
+      "prefix": "npm_proxy_warm_u5_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 5,
+      "repeat": 1,
+      "prefix": "pypi_direct_none_u5_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 5,
+      "repeat": 1,
+      "prefix": "pypi_proxy_cold_u5_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 5,
+      "repeat": 1,
+      "prefix": "pypi_proxy_warm_u5_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 10,
+      "repeat": 1,
+      "prefix": "npm_direct_none_u10_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 10,
+      "repeat": 1,
+      "prefix": "npm_proxy_cold_u10_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 10,
+      "repeat": 1,
+      "prefix": "npm_proxy_warm_u10_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 10,
+      "repeat": 1,
+      "prefix": "pypi_direct_none_u10_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 10,
+      "repeat": 1,
+      "prefix": "pypi_proxy_cold_u10_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 10,
+      "repeat": 1,
+      "prefix": "pypi_proxy_warm_u10_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 25,
+      "repeat": 1,
+      "prefix": "npm_direct_none_u25_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 25,
+      "repeat": 1,
+      "prefix": "npm_proxy_cold_u25_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 25,
+      "repeat": 1,
+      "prefix": "npm_proxy_warm_u25_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 25,
+      "repeat": 1,
+      "prefix": "pypi_direct_none_u25_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 25,
+      "repeat": 1,
+      "prefix": "pypi_proxy_cold_u25_r1"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 25,
+      "repeat": 1,
+      "prefix": "pypi_proxy_warm_u25_r1"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 1,
+      "repeat": 2,
+      "prefix": "npm_direct_none_u1_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 1,
+      "repeat": 2,
+      "prefix": "npm_proxy_cold_u1_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 1,
+      "repeat": 2,
+      "prefix": "npm_proxy_warm_u1_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 1,
+      "repeat": 2,
+      "prefix": "pypi_direct_none_u1_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 1,
+      "repeat": 2,
+      "prefix": "pypi_proxy_cold_u1_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 1,
+      "repeat": 2,
+      "prefix": "pypi_proxy_warm_u1_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 5,
+      "repeat": 2,
+      "prefix": "npm_direct_none_u5_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 5,
+      "repeat": 2,
+      "prefix": "npm_proxy_cold_u5_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 5,
+      "repeat": 2,
+      "prefix": "npm_proxy_warm_u5_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 5,
+      "repeat": 2,
+      "prefix": "pypi_direct_none_u5_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 5,
+      "repeat": 2,
+      "prefix": "pypi_proxy_cold_u5_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 5,
+      "repeat": 2,
+      "prefix": "pypi_proxy_warm_u5_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 10,
+      "repeat": 2,
+      "prefix": "npm_direct_none_u10_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 10,
+      "repeat": 2,
+      "prefix": "npm_proxy_cold_u10_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 10,
+      "repeat": 2,
+      "prefix": "npm_proxy_warm_u10_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 10,
+      "repeat": 2,
+      "prefix": "pypi_direct_none_u10_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 10,
+      "repeat": 2,
+      "prefix": "pypi_proxy_cold_u10_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 10,
+      "repeat": 2,
+      "prefix": "pypi_proxy_warm_u10_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 25,
+      "repeat": 2,
+      "prefix": "npm_direct_none_u25_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 25,
+      "repeat": 2,
+      "prefix": "npm_proxy_cold_u25_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 25,
+      "repeat": 2,
+      "prefix": "npm_proxy_warm_u25_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 25,
+      "repeat": 2,
+      "prefix": "pypi_direct_none_u25_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 25,
+      "repeat": 2,
+      "prefix": "pypi_proxy_cold_u25_r2"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 25,
+      "repeat": 2,
+      "prefix": "pypi_proxy_warm_u25_r2"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 1,
+      "repeat": 3,
+      "prefix": "npm_direct_none_u1_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 1,
+      "repeat": 3,
+      "prefix": "npm_proxy_cold_u1_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 1,
+      "repeat": 3,
+      "prefix": "npm_proxy_warm_u1_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 1,
+      "repeat": 3,
+      "prefix": "pypi_direct_none_u1_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 1,
+      "repeat": 3,
+      "prefix": "pypi_proxy_cold_u1_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 1,
+      "repeat": 3,
+      "prefix": "pypi_proxy_warm_u1_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 5,
+      "repeat": 3,
+      "prefix": "npm_direct_none_u5_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 5,
+      "repeat": 3,
+      "prefix": "npm_proxy_cold_u5_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 5,
+      "repeat": 3,
+      "prefix": "npm_proxy_warm_u5_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 5,
+      "repeat": 3,
+      "prefix": "pypi_direct_none_u5_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 5,
+      "repeat": 3,
+      "prefix": "pypi_proxy_cold_u5_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 5,
+      "repeat": 3,
+      "prefix": "pypi_proxy_warm_u5_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 10,
+      "repeat": 3,
+      "prefix": "npm_direct_none_u10_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 10,
+      "repeat": 3,
+      "prefix": "npm_proxy_cold_u10_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 10,
+      "repeat": 3,
+      "prefix": "npm_proxy_warm_u10_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 10,
+      "repeat": 3,
+      "prefix": "pypi_direct_none_u10_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 10,
+      "repeat": 3,
+      "prefix": "pypi_proxy_cold_u10_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 10,
+      "repeat": 3,
+      "prefix": "pypi_proxy_warm_u10_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "direct",
+      "cache": "none",
+      "users": 25,
+      "repeat": 3,
+      "prefix": "npm_direct_none_u25_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 25,
+      "repeat": 3,
+      "prefix": "npm_proxy_cold_u25_r3"
+    },
+    {
+      "ecosystem": "npm",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 25,
+      "repeat": 3,
+      "prefix": "npm_proxy_warm_u25_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "direct",
+      "cache": "none",
+      "users": 25,
+      "repeat": 3,
+      "prefix": "pypi_direct_none_u25_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "cold",
+      "users": 25,
+      "repeat": 3,
+      "prefix": "pypi_proxy_cold_u25_r3"
+    },
+    {
+      "ecosystem": "pypi",
+      "target": "proxy",
+      "cache": "warm",
+      "users": 25,
+      "repeat": 3,
+      "prefix": "pypi_proxy_warm_u25_r3"
+    }
+  ]
+}
